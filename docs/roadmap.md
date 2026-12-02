@@ -163,8 +163,10 @@ first real numbers.
 - [x] Cache by content _(new)_: same content + pages + prompt version + models + effort → the
       earlier read is reused, no call (`extract/cache.py`). Kept forever; failed reads aren't
       cached.
-- [ ] Model routing _(new)_: Haiku first, Sonnet for low-confidence results; F6 must show
-      accuracy holds
+- [x] Model routing _(new)_: Haiku 5.5 reads text documents by default (2026-12-02: 19/19 on
+      the real set, same as Sonnet; a twelfth of Sonnet's price per read, and no second
+      reads), Opus 5.5 reads scans; a failed read or a failed check goes to the next stronger
+      model. Re-check when the set gains bait, subscriptions and contracts (from Gmail, F3).
 - [x] Prompt caching for the fixed system prompt _(new)_ (`cache_control` on the system
       prompt; the call log shows cached input tokens, to confirm on the first real run)
 - [ ] Background jobs _(new)_: scan and extraction run off the request thread; the API returns a

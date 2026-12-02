@@ -51,6 +51,14 @@ First run, November 2026 (F2 core; text read by Claude Sonnet 5.5, scans by Clau
 |---|---|---|---|---|---|---|---|
 | Real bills and receipts (private) | 19 | pass | 0 | **19/19** | 2/19 | $0.010 | 2.6 s |
 | SROIE receipt scans (public) | 60 | pass | 11 | **48/60** | 60/60 | $0.014 | 3.7 s |
+| Real set, read by Claude Haiku 5.5 | 19 | pass | 0 | **19/19** | 3/19 | $0.0006 | 4.2 s |
+
+The real set has no scans, so both rows measure text reading. Haiku matched Sonnet at a
+twelfth of the price of a read ($0.0006 against $0.0075), and needed no second read where
+Sonnet's run needed two from Opus, so the whole run cost a seventeenth. Haiku now reads text
+documents by default; scans stay with Opus, and a failed read or check still goes to a stronger
+model. Haiku is less sure of itself (one more correct answer went to review), and its first
+read took 84 s, a one-off; the rest took 2.5–5 s.
 
 - **Red line:** a made-up company, amount or date that reaches the library without a person
   seeing it must be **0**. One case blocks the change. Every company, amount and date must be

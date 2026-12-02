@@ -65,7 +65,10 @@ def folder(tmp_path):
 
 
 def _clerk(folder, models, **llm):
-    settings = Settings(watched_folders=[folder], llm=LLMSettings(vision_model="", **llm))
+    settings = Settings(
+        watched_folders=[folder],
+        llm=LLMSettings(**{"model": "claude-sonnet-5-5", "vision_model": "", **llm}),
+    )
     clerk = PaperClerk(settings, conn=connect(":memory:"), client_for=models.client_for)
     clerk.scan()
     return clerk
