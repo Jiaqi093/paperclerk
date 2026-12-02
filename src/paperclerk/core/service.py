@@ -15,6 +15,7 @@ from typing import Any
 from paperclerk.config import Settings
 from paperclerk.db import connect, init_db, repo
 from paperclerk.extract.cache import pages_marker
+from paperclerk.ingest import ocr
 from paperclerk.ingest.parsers import Page, ParseError, Parser, parser_for
 from paperclerk.ingest.scanner import (
     FileInfo,
@@ -310,6 +311,15 @@ class PaperClerk:
             doc_id = known["document_id"]
             if self._same_outcome(known, parsed):
                 repo.set_parser_version(self.conn, doc_id, parsed.version)
+            elif self._same_outcome(known, parsed, ignore_ocr=True) and (
+                not self.settings.llm.check_scans_with_ocr
+                or not any(p.ocr_text for p in repo.get_pages(self.conn, doc_id))
+            ):
+                # Only the recognised text changed, and no answer was checked against the old
+                # one (it's new, or answers aren't checked with it): the document's own text is
+                # the same, so nothing needs reading again. (With the switch on, recognised text
+                # that changed may have let an answer in: that makes reads stale.)
+                repo.set_parse_result(self.conn, doc_id, **_fields(parsed))
             else:
                 # The text changed under existing answers: their checks no longer hold, so
                 # they're read again (an answer the user verified stays).
@@ -337,12 +347,17 @@ class PaperClerk:
         else:
             result.updated += 1
 
-    def _same_outcome(self, known: sqlite3.Row, parsed: _Parsed) -> bool:
+    def _same_outcome(self, known: sqlite3.Row, parsed: _Parsed, ignore_ocr: bool = False) -> bool:
         if (parsed.status, parsed.error) != (known["parse_status"], known["parse_error"]):
             return False
         if parsed.mime_type is not None and parsed.mime_type != known["mime_type"]:
             return False
-        return repo.get_pages(self.conn, known["document_id"]) == list(_fields(parsed)["pages"])
+        old = repo.get_pages(self.conn, known["document_id"])
+        new = list(_fields(parsed)["pages"])
+        if ignore_ocr:
+            old = [(p.text, p.needs_vision) for p in old]
+            new = [(p.text, p.needs_vision) for p in new]
+        return old == new
 
     @staticmethod
     def _parse(info: FileInfo, data: bytes | None) -> _Parsed:
@@ -365,7 +380,14 @@ class PaperClerk:
             # the file, so even an OSError here is about the content.
             log.warning("failed to parse %s", info.path, exc_info=True)
             return _Parsed(None, None, repo.PARSE_FAILED, "damaged or unreadable file", v)
-        return _Parsed(parsed.pages, parsed.mime_type, repo.PARSE_OK, None, v)
+        # Text recognised on the device from scanned pages: stored next to the document's own
+        # text, used only to check answers (and only if llm.check_scans_with_ocr is on).
+        try:
+            pages = ocr.add_ocr(parsed.pages, parsed.mime_type, data)
+        except Exception:  # OCR is a bonus: the page just has no recognised text
+            log.warning("text recognition failed for %s", info.path, exc_info=True)
+            pages = parsed.pages
+        return _Parsed(pages, parsed.mime_type, repo.PARSE_OK, None, v)
 
     @staticmethod
     def _record_outcome(path: str, parsed: _Parsed, result: ScanResult) -> None:
@@ -447,6 +469,7 @@ class PaperClerk:
                 key = cache.cache_key(
                     row["sha256"], pages, file_name=Path(path).name if path else "",
                     model=llm.model, vision_model=llm.vision_model or None, effort=llm.effort,
+                    check_with_ocr=llm.check_scans_with_ocr,
                 )  # fmt: skip
                 if cache.get(self.conn, key) is None:
                     to_read.append(ParsedDocument(row["mime_type"] or "", tuple(pages)))
@@ -480,7 +503,7 @@ class PaperClerk:
                     (doc_id,),
                 )
             ]
-        marker = pages_marker(pages)
+        marker = pages_marker(pages, with_ocr=True)
         doc = ParsedDocument(row["mime_type"] or "", tuple(pages))
         name = Path(paths[0]).name if paths else ""
         data = b""
@@ -504,6 +527,7 @@ class PaperClerk:
         key = cache.cache_key(
             row["sha256"], pages, file_name=name, model=llm.model,
             vision_model=llm.vision_model or None, effort=llm.effort,
+            check_with_ocr=llm.check_scans_with_ocr,
         )  # fmt: skip
         with self._db_lock:
             answer = cache.get(self.conn, key)
@@ -528,6 +552,7 @@ class PaperClerk:
                     vision_model=llm.vision_model or None,
                     effort=llm.effort,
                     client_for=self._client_for,
+                    check_with_ocr=llm.check_scans_with_ocr,
                 )
             except Exception as e:  # one document's trouble never stops the run
                 log.exception("extraction failed for document %s", doc_id)
@@ -557,7 +582,7 @@ class PaperClerk:
             still_same = (
                 current is not None
                 and current["parse_status"] == repo.PARSE_OK
-                and pages_marker(repo.get_pages(self.conn, doc_id)) == marker
+                and pages_marker(repo.get_pages(self.conn, doc_id), with_ocr=True) == marker
             )
             if answer is None or answer.failed:
                 if answer is not None:

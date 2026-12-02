@@ -40,14 +40,22 @@ class Problem:
     field: str  # one of LITERAL_FIELDS
     what: str  # "not in the document", "no quote", "quote not in the document", ...
     scanned: bool = False  # the document has scanned pages, so this can't be checked in text
+    ocr: bool = False  # checked against text recognised on the scanned pages
 
     def __str__(self) -> str:
         label = _LABELS.get(self.field, self.field)
-        tail = " (may be on a scanned page, which can't be checked)" if self.scanned else ""
+        if self.scanned and self.ocr:
+            tail = " (not in the text recognised on the scanned pages either)"
+        elif self.scanned:
+            tail = " (may be on a scanned page, which can't be checked)"
+        else:
+            tail = ""
         return f"{label}: {self.what}{tail}"
 
 
-def check(extraction: Extraction, text: str, *, has_scanned_pages: bool = False) -> list[Problem]:
+def check(
+    extraction: Extraction, text: str, *, has_scanned_pages: bool = False, ocr: bool = False
+) -> list[Problem]:
     """Problems with the company, amount and dates in `extraction`, against the document's
     text. Empty: every value given is written in the document and quoted from it."""
     problems: list[Problem] = []
@@ -58,13 +66,13 @@ def check(extraction: Extraction, text: str, *, has_scanned_pages: bool = False)
         if value is None:
             continue
         if not _shows(field, value, text):
-            problems.append(Problem(field, "not in the document", has_scanned_pages))
+            problems.append(Problem(field, "not in the document", has_scanned_pages, ocr))
             continue  # the quote can't fix that; one reason per field is enough
         quote = getattr(evidence, field, None) if evidence is not None else None
         if not quote or not quote.strip():
             problems.append(Problem(field, "no quote from the document"))
         elif not _quote_in(quote, flat_text):
-            problems.append(Problem(field, "quote not in the document", has_scanned_pages))
+            problems.append(Problem(field, "quote not in the document", has_scanned_pages, ocr))
         elif not _shows(field, value, quote, document=text):
             problems.append(Problem(field, "quote doesn't show this value"))
     return problems

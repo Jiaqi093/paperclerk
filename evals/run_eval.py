@@ -50,6 +50,11 @@ def main() -> None:
     ap.add_argument("--config", type=Path, default=Path("config.toml"))
     ap.add_argument("--save", action="store_true", help="append totals to evals/results.md")
     ap.add_argument("--set", help="name of the label set in results.md (default: its folder)")
+    ap.add_argument(
+        "--ocr",
+        action="store_true",
+        help="check scanned pages against text recognised on the device (macOS)",
+    )
     args = ap.parse_args()
 
     threshold = args.threshold
@@ -58,7 +63,12 @@ def main() -> None:
     try:
         labels = load_labels(args.labels)
         predictions = load_predictions(args.predictions)
-        texts = read_texts(labels, args.labels.parent)
+        if args.ocr:
+            from paperclerk.ingest.ocr import available
+
+            if not available():
+                sys.exit("--ocr needs on-device text recognition (macOS with pyobjc Vision)")
+        texts = read_texts(labels, args.labels.parent, ocr=args.ocr)
     except (DataError, FileNotFoundError) as e:
         sys.exit(str(e))
     if not labels:

@@ -40,12 +40,16 @@ def _pipeline_version() -> str:
 PIPELINE_VERSION = _pipeline_version()
 
 
-def pages_marker(pages: Sequence[Page]) -> str:
-    """Identifies a document's parsed pages (text and which are scanned)."""
+def pages_marker(pages: Sequence[Page], *, with_ocr: bool = False) -> str:
+    """Identifies a document's parsed pages (text and which are scanned; with `with_ocr`, the
+    text recognised on them too)."""
     h = hashlib.sha256()
     for page in pages:
         h.update(f"{int(page.needs_vision)}:{len(page.text)}:".encode())
         h.update(page.text.encode())
+        if with_ocr:
+            h.update(f":{len(page.ocr_text)}:".encode())
+            h.update(page.ocr_text.encode())
     return h.hexdigest()
 
 
@@ -58,10 +62,12 @@ def cache_key(
     vision_model: str | None,
     effort: str | None,
     prompt_version: str = PROMPT_VERSION,
+    check_with_ocr: bool = False,
 ) -> str:
     parts = [
-        sha256, pages_marker(pages), Path(file_name).name, prompt_version, PIPELINE_VERSION,
-        model, vision_model or "", effort or "",
+        sha256, pages_marker(pages, with_ocr=check_with_ocr), Path(file_name).name,
+        prompt_version, PIPELINE_VERSION, model, vision_model or "", effort or "",
+        "ocr" if check_with_ocr else "",
     ]  # fmt: skip
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 

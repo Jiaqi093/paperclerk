@@ -136,9 +136,15 @@ first real numbers.
       disagree on go to review whichever is kept. Values from scanned pages can't be checked
       yet: those documents go to review (next: on-device text recognition).
 - [x] Documents with scanned pages are read by `llm.vision_model` (default Opus 5.5).
-- [ ] On-device text recognition for scans (macOS Vision, free, nothing leaves the machine): the
-      recognised text lets the source and evidence check run on scanned pages too, so most scans
-      no longer need review. The model's confidence alone never lets a scan skip review.
+- [x] On-device text recognition for scans (`ingest/ocr.py`, macOS Vision, English and
+      Simplified Chinese; free, nothing leaves the machine): recognised at scan time, stored apart
+      from the document's own text, never sent to the model. With `llm.check_scans_with_ocr`
+      the source and evidence checks look in it too. Off by default until approved: on the 60
+      SROIE scans (2026-12-03) reviews fell from 60 to 26 with the red line held; the 5 wrong
+      answers that would go into the library are SROIE label differences (registered name vs
+      brand; a subtotal labelled as the total), not misreads. Most remaining reviews are quotes
+      that differ from the OCR text in punctuation or a misread letter ("GSl" for "GST"). Turning
+      the switch off later doesn't revisit answers it already let in.
 - [x] Library or review (`extract/review.py`, `paperclerk extract`, `paperclerk review`): a
       document waits for a person when there's no answer, confidence is under
       `review_threshold`, a value fails the check, or a page wasn't shown; every reason is

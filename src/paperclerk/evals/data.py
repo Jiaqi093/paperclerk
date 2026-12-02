@@ -91,12 +91,15 @@ def load_predictions(path: Path) -> list[Prediction]:
     return _read_jsonl(path, Prediction)
 
 
-def read_texts(labels: list[Label], root: Path) -> dict[str, str]:
+def read_texts(labels: list[Label], root: Path, *, ocr: bool = False) -> dict[str, str]:
     """Each labelled document's text, parsed with the same parsers as a scan (F1).
 
     The source check looks for the model's values in this text. Scanned pages have none, so
-    values on them can't be found: the strict rule for scans.
+    values on them can't be found: the strict rule for scans. With `ocr`, the text recognised
+    on the device from scanned pages is added, as F2 does with llm.check_scans_with_ocr; a
+    wrong value the recogniser didn't see still counts as made up.
     """
+    from paperclerk.ingest import ocr as ocr_module
     from paperclerk.ingest.parsers import ParseError, parser_for
 
     texts, problems = {}, []
@@ -109,7 +112,13 @@ def read_texts(labels: list[Label], root: Path) -> dict[str, str]:
             problems.append(f"{label.file}: unsupported file type")
         else:
             try:
-                texts[label.file] = parser.parse(path.read_bytes(), path).text
+                data = path.read_bytes()
+                doc = parser.parse(data, path)
+                if ocr:
+                    pages = ocr_module.add_ocr(doc.pages, doc.mime_type, data)
+                    texts[label.file] = ocr_module.check_text(pages)
+                else:
+                    texts[label.file] = doc.text
             except ParseError as e:
                 problems.append(f"{label.file}: {e}")
     if problems:
