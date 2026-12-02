@@ -13,7 +13,9 @@ from paperclerk.llm.base import Effort
 
 class LLMSettings(BaseModel):
     provider: str = "anthropic"
-    model: str = "claude-sonnet-5-5"
+    # Reads documents with text. Haiku 5.5 matched Sonnet 5.5 on the real eval set (19/19) at a
+    # twelfth of the price per read; a failed read or check still goes to the stronger model.
+    model: str = "claude-haiku-5-5"
     # How much the model thinks before answering: low, medium, high, xhigh, max. Unset: the
     # model's own default. Chosen from eval results.
     effort: Effort | None = None

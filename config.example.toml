@@ -11,7 +11,7 @@ db_path = "~/.paperclerk/paperclerk.db"
 
 [llm]
 provider = "anthropic"
-model = "claude-sonnet-5-5"
+model = "claude-haiku-5-5"
 # Thinking effort: low, medium, high, xhigh or max. Leave out for the model's default.
 # effort = "low"
 # Model for documents with scanned pages (reading images is harder). "" = use `model`.
