@@ -381,7 +381,12 @@ def review_queue(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def insert_llm_calls(
-    conn: sqlite3.Connection, document_id: int | None, result: Any, *, commit: bool = True
+    conn: sqlite3.Connection,
+    document_id: int | None,
+    result: Any,
+    *,
+    effort: str | None = None,
+    commit: bool = True,
 ) -> None:
     """One row per attempt in an ExtractionResult (none for a cached one)."""
     from paperclerk.extract.classifier import attempt_purpose
@@ -391,12 +396,13 @@ def insert_llm_calls(
         conn.execute(
             "INSERT INTO llm_calls (document_id, purpose, asked_model, model, prompt_version, "
             "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, latency_ms, "
-            "cost_usd, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "cost_usd, error, effort, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 document_id, attempt_purpose(result, i), a.asked, a.model, result.prompt_version,
                 u.input_tokens if u else None, u.output_tokens if u else None,
                 u.cache_read_tokens if u else None, u.cache_write_tokens if u else None,
-                a.latency_ms, a.cost_usd, a.error, _now(),
+                a.latency_ms, a.cost_usd, a.error, effort, _now(),
             ),
         )  # fmt: skip
     if commit:

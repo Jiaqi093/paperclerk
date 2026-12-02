@@ -23,7 +23,7 @@ from paperclerk.config import load_settings
 from paperclerk.db import connect, init_db, repo
 from paperclerk.evals.data import load_labels
 from paperclerk.extract.cache import cache_key, extract_cached, get
-from paperclerk.extract.estimate import document_cost
+from paperclerk.extract.estimate import History, estimate
 from paperclerk.ingest.parsers import ParseError, parser_for
 from paperclerk.ingest.parsers.base import ParsedDocument
 
@@ -55,7 +55,7 @@ def main() -> None:
     init_db(conn)
 
     docs: list[tuple[str, ParsedDocument | None, bytes, str | None]] = []
-    estimate = 0.0
+    to_read: list[ParsedDocument] = []
     for lab in labels:
         path = root / lab.file
         try:
@@ -73,12 +73,15 @@ def main() -> None:
             effort=effort,
         )  # fmt: skip
         if get(conn, key) is None:
-            estimate += document_cost(doc, model=model, vision_model=vision)
+            to_read.append(doc)
         docs.append((lab.file, doc, data, sha))
+    cost = estimate(
+        to_read, model=model, vision_model=vision, history=History.from_db(conn, effort=effort)
+    )
 
     print(f"{len(docs)} documents, model {model}, vision {vision or model}, effort {effort}")
-    print(f"about ${estimate:.2f} (reads already made are free)")
-    if estimate > llm.confirm_above_usd and not args.yes:
+    print(f"about ${cost:.2f} (reads already made are free)")
+    if cost > llm.confirm_above_usd and not args.yes:
         if input("That's above confirm_above_usd. Go ahead? [y/N] ").strip().lower() != "y":
             sys.exit(1)
 
@@ -112,7 +115,7 @@ def main() -> None:
                     row["error"] = f"{type(e).__name__}: {e}"[:300]
                     failed += 1
                 else:
-                    repo.insert_llm_calls(conn, None, result)
+                    repo.insert_llm_calls(conn, None, result, effort=effort)
                     reused += result.cached
                     if not result.cached:
                         spent += result.cost_usd or 0.0

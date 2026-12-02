@@ -155,9 +155,12 @@ first real numbers.
 - [x] `llm_calls` table _(new)_: model, input/output/cached tokens, latency, cost, purpose
       (read / retry / stronger model / second read) for every call; `paperclerk usage` sums it
       per day and model. Still to do: a small usage panel in the UI.
-- [x] Spending guard _(new)_: `paperclerk extract` estimates the cost first (on the high side)
-      and asks above `llm.confirm_above_usd` ($1); `llm.monthly_budget_usd` stops a run before
-      it would pass the month's budget.
+- [x] Spending guard _(new)_: `paperclerk extract` estimates the cost first (from the call log:
+      each model's answer length, prompt cache and extra calls over its last 200 reads at the
+      same effort and prompt version, +30%; cautious defaults below 10 reads; 2026-12-03: 1.2x
+      actual on text, 1.9x on SROIE scans) and asks above `llm.confirm_above_usd` ($1);
+      `llm.monthly_budget_usd` stops a run before the next document's worst case (read, retry,
+      stronger model, longest answers) would pass the month's budget.
 - [x] `prompt_version` _(new)_ stored with every extraction, next to the model, so evals can
       compare versions
 - [x] Cache by content _(new)_: same content + pages + prompt version + models + effort → the
