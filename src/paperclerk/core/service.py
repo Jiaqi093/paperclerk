@@ -428,12 +428,13 @@ class PaperClerk:
         """(documents due, about what reading them costs in USD). Reads already made with the
         same content, prompt and models are reused, so they count as free."""
         from paperclerk.extract import cache
-        from paperclerk.extract.estimate import document_cost
+        from paperclerk.extract.estimate import History, estimate
         from paperclerk.ingest.parsers.base import ParsedDocument
 
         llm = self.settings.llm
-        total = 0.0
+        to_read: list[ParsedDocument] = []
         with self._db_lock:
+            history = History.from_db(self.conn, effort=llm.effort)
             pending = repo.documents_to_extract(self.conn, limit)
             for doc_id in pending:
                 row = self.conn.execute(
@@ -448,10 +449,10 @@ class PaperClerk:
                     model=llm.model, vision_model=llm.vision_model or None, effort=llm.effort,
                 )  # fmt: skip
                 if cache.get(self.conn, key) is None:
-                    doc = ParsedDocument(row["mime_type"] or "", tuple(pages))
-                    total += document_cost(
-                        doc, model=llm.model, vision_model=llm.vision_model or None
-                    )
+                    to_read.append(ParsedDocument(row["mime_type"] or "", tuple(pages)))
+        total = estimate(
+            to_read, model=llm.model, vision_model=llm.vision_model or None, history=history
+        )
         return len(pending), total
 
     def usage(self, since: str | None = None) -> list[dict[str, Any]]:
@@ -462,7 +463,7 @@ class PaperClerk:
     def _classify_one(self, doc_id: int, result: ExtractRunResult) -> None:
         from paperclerk.extract import cache
         from paperclerk.extract.classifier import extract
-        from paperclerk.extract.estimate import document_cost
+        from paperclerk.extract.estimate import worst_case
         from paperclerk.extract.review import review_reasons
         from paperclerk.ingest.parsers.base import ParsedDocument
 
@@ -508,7 +509,7 @@ class PaperClerk:
             answer = cache.get(self.conn, key)
             if answer is None and llm.monthly_budget_usd is not None:
                 spent = repo.spent_since(self.conn, repo.month_start())
-                next_cost = document_cost(doc, model=llm.model, vision_model=llm.vision_model)
+                next_cost = worst_case(doc, model=llm.model, vision_model=llm.vision_model or None)
                 if spent + next_cost > llm.monthly_budget_usd:
                     raise BudgetReached(
                         f"monthly budget ${llm.monthly_budget_usd:.2f} reached "
@@ -540,7 +541,7 @@ class PaperClerk:
             # loses them or makes the next run pay again. The key holds the pages read, so a
             # read of pages that have since changed is never reused for the new ones.
             with self._db_lock, self.conn:
-                repo.insert_llm_calls(self.conn, doc_id, answer, commit=False)
+                repo.insert_llm_calls(self.conn, doc_id, answer, effort=llm.effort, commit=False)
                 cache.put(self.conn, key, answer, commit=False)
 
         with self._db_lock:

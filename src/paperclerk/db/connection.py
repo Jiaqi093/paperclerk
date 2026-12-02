@@ -108,6 +108,9 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             created_at  TEXT NOT NULL
         )""",
     ),
+    # 8: the effort each call ran at (NULL: the model's default), so the cost estimate learns
+    #    from calls made the way the next run will be.
+    ("ALTER TABLE llm_calls ADD COLUMN effort TEXT",),
 )
 
 

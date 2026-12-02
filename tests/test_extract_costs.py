@@ -18,7 +18,7 @@ from paperclerk.config import LLMSettings, Settings, load_env
 from paperclerk.core import PaperClerk
 from paperclerk.db import connect, init_db, repo
 from paperclerk.extract import cache
-from paperclerk.extract.estimate import document_cost
+from paperclerk.extract.estimate import estimate as _estimate
 from paperclerk.extract.schemas import DocType, ModelAnswer
 from paperclerk.ingest.parsers import Page
 from paperclerk.ingest.parsers.base import ParsedDocument
@@ -149,10 +149,10 @@ def test_failed_reads_are_not_cached():
 def test_estimate_is_on_the_high_side_and_scans_cost_more():
     text = ParsedDocument("application/pdf", (Page(BILL),))
     scan = ParsedDocument("image/jpeg", (Page("", needs_vision=True),))
-    t = document_cost(text, model="claude-sonnet-5-5", vision_model=None)
-    s = document_cost(scan, model="claude-sonnet-5-5", vision_model="claude-opus-5-5")
+    t = _estimate([text], model="claude-sonnet-5-5", vision_model=None)
+    s = _estimate([scan], model="claude-sonnet-5-5", vision_model="claude-opus-5-5")
     assert 0.01 < t < s < 0.3  # a scan on Opus: about $0.14 with the margin
-    assert document_cost(text, model="new-model", vision_model=None) > 0  # never free
+    assert _estimate([text], model="new-model", vision_model=None) > 0  # never free
 
 
 def test_estimate_counts_reused_reads_as_free(folder):
@@ -327,3 +327,148 @@ def test_pipeline_version_follows_the_checking_code(monkeypatch):
     before = cache._pipeline_version()
     monkeypatch.setattr(resources, "files", Edited)
     assert cache._pipeline_version() != before
+
+
+# --- calibrated estimate -----------------------------------------------------------------
+
+from paperclerk.extract.estimate import (  # noqa: E402
+    FALLBACK_OVERHEAD,
+    MARGIN,
+    MIN_READS,
+    History,
+    estimate,
+)
+
+
+def _log(conn, purpose, model, cost, out=600, cache=5890, error=None, effort=None,
+         prompt_version=None):  # fmt: skip
+    from paperclerk.extract.prompt import PROMPT_VERSION
+
+    conn.execute(
+        "INSERT INTO llm_calls (purpose, asked_model, output_tokens, cache_read_tokens, "
+        "cache_write_tokens, cost_usd, error, effort, prompt_version, created_at) "
+        "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 'now')",
+        (purpose, model, out, cache, cost, error, effort, prompt_version or PROMPT_VERSION),
+    )
+
+
+def _history(reads=12, second_reads=0):
+    conn = connect(":memory:")
+    init_db(conn)
+    for i in range(reads):
+        _log(conn, "read", "claude-sonnet-5-5", 0.01, out=250)
+        if i < second_reads:
+            _log(conn, "second read", "claude-opus-5-5", 0.03)
+    for _ in range(reads):
+        _log(conn, "read", "claude-haiku-5-5", 0.0006, out=650)
+    return History.from_db(conn)
+
+
+def test_history_is_per_model_with_extra_calls_charged_to_the_read_before():
+    h = _history(second_reads=3)
+    sonnet = h.for_model("claude-sonnet-5-5")
+    assert sonnet.reads == 12 and sonnet.output_tokens == 250 and sonnet.prompt_tokens == 5890
+    assert sonnet.overhead == pytest.approx((12 * 0.01 + 3 * 0.03) / (12 * 0.01))
+    assert h.for_model("claude-haiku-5-5").overhead == pytest.approx(1.0)
+    assert h.for_model("claude-opus-5-5") is None  # only second reads, no reads of its own
+
+
+def test_too_little_history_falls_back_to_cautious_defaults():
+    h = _history(reads=MIN_READS - 1)
+    assert h.for_model("claude-haiku-5-5") is None
+    doc = ParsedDocument("application/pdf", (Page(BILL),))
+    assert estimate([doc], model="claude-haiku-5-5", vision_model=None, history=h) == (
+        estimate([doc], model="claude-haiku-5-5", vision_model=None)
+    )
+
+
+def test_estimate_uses_measured_answers_and_prompt_cache():
+    from paperclerk.extract.estimate import _document_tokens
+    from paperclerk.llm.pricing import cost_usd
+
+    h = _history()
+    doc = ParsedDocument("application/pdf", (Page(BILL),))
+    n = _document_tokens(doc)
+    first = cost_usd("claude-haiku-5-5", Usage(n, 650, cache_write_tokens=5890))
+    later = cost_usd("claude-haiku-5-5", Usage(n, 650, cache_read_tokens=5890))
+    got = estimate([doc] * 3, model="claude-haiku-5-5", vision_model=None, history=h)
+    assert got == pytest.approx((first + 2 * later) * 1.0 * MARGIN)
+
+
+def test_estimate_without_history_is_cautious():
+    doc = ParsedDocument("application/pdf", (Page(BILL),))
+    calibrated = estimate([doc] * 20, model="claude-haiku-5-5", vision_model=None,
+                          history=_history())  # fmt: skip
+    cautious = estimate([doc] * 20, model="claude-haiku-5-5", vision_model=None)
+    assert cautious > calibrated
+    assert FALLBACK_OVERHEAD > 1
+
+
+def test_failed_reads_do_not_shape_the_answer_length():
+    conn = connect(":memory:")
+    init_db(conn)
+    for _ in range(MIN_READS):
+        _log(conn, "read", "claude-haiku-5-5", 0.0006, out=650)
+        _log(conn, "read", "claude-haiku-5-5", 0.0001, out=8000, error="truncated")
+    h = History.from_db(conn).for_model("claude-haiku-5-5")
+    assert h.output_tokens == 650
+
+
+# --- review round 1 ---------------------------------------------------------------------
+
+
+def test_cut_off_reads_count_in_the_overhead():
+    conn = connect(":memory:")
+    init_db(conn)
+    for _ in range(9):
+        _log(conn, "read", "claude-haiku-5-5", 0.0005, out=500)
+    _log(conn, "read", "claude-haiku-5-5", 0.004, out=8000, error="truncated")
+    _log(conn, "retry", "claude-haiku-5-5", 0.004, out=8000, error="truncated")
+    _log(conn, "stronger model", "claude-sonnet-5-5", 0.02)
+    h = History.from_db(conn).models["claude-haiku-5-5"]
+    actual = 9 * 0.0005 + 0.004 + 0.004 + 0.02
+    assert h.output_tokens == 500
+    assert h.overhead * 10 * 0.0005 == pytest.approx(actual)  # 10 documents priced right
+
+
+def test_history_only_counts_calls_made_the_same_way():
+    conn = connect(":memory:")
+    init_db(conn)
+    for _ in range(MIN_READS):
+        _log(conn, "read", "claude-haiku-5-5", 0.0005, out=500, effort="low")
+        _log(conn, "read", "claude-haiku-5-5", 0.0005, out=500, prompt_version="classify-old")
+    assert History.from_db(conn, effort="low").for_model("claude-haiku-5-5") is not None
+    assert History.from_db(conn, effort="high").for_model("claude-haiku-5-5") is None
+    assert History.from_db(conn).for_model("claude-haiku-5-5") is None  # other prompt version
+
+
+def test_budget_check_prices_the_worst_case():
+    from paperclerk.extract.estimate import worst_case
+
+    doc = ParsedDocument("application/pdf", (Page(BILL),))
+    worst = worst_case(doc, model="claude-haiku-5-5", vision_model=None)
+    assert worst > 10 * _estimate([doc], model="claude-haiku-5-5", vision_model=None,
+                                  history=_history())  # fmt: skip
+
+
+def test_effort_is_logged_with_each_call(folder):
+    clerk = _clerk(folder, Models(), effort="low")
+    clerk.classify_pending()
+    assert clerk.conn.execute("SELECT effort FROM llm_calls").fetchone()[0] == "low"
+
+
+def test_worst_case_covers_every_call_a_document_can_make():
+    from paperclerk.extract.estimate import _document_tokens, worst_case
+    from paperclerk.extract.prompt import SYSTEM_PROMPT
+    from paperclerk.llm.anthropic_client import MAX_TOKENS
+    from paperclerk.llm.pricing import cost_usd
+
+    doc = ParsedDocument("application/pdf", (Page(BILL),))
+    real_prompt = 5890  # measured: what the API reports writing to the cache
+    calls = ["claude-haiku-5-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+    real = sum(
+        cost_usd(m, Usage(_document_tokens(doc), MAX_TOKENS, cache_write_tokens=real_prompt))
+        for m in calls
+    )
+    assert worst_case(doc, model="claude-haiku-5-5", vision_model=None) >= real
+    assert len(SYSTEM_PROMPT) // 2 + 1500 > real_prompt
