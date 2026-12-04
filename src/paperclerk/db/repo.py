@@ -222,7 +222,7 @@ def list_documents(conn: sqlite3.Connection, limit: int = 100) -> list[dict[str,
 # on every run (the first retry catches network trouble and busy servers).
 MAX_FAILED_READS = 2
 
-_EXTRACTION_FIELDS = (
+EXTRACTION_FIELDS = (
     "doc_type", "vendor", "amount", "currency", "issue_date", "due_date", "is_recurring",
     "period", "confidence",
 )  # fmt: skip
@@ -252,7 +252,7 @@ def insert_extraction(
     no longer matches the document's text (kept for its cost and as history only)."""
     import json
 
-    cols = list(_EXTRACTION_FIELDS)
+    cols = list(EXTRACTION_FIELDS)
     params = [values.get(c) for c in cols]
     cur = conn.execute(
         f"INSERT INTO extractions (document_id, {', '.join(cols)}, needs_review, model, "
@@ -266,6 +266,37 @@ def insert_extraction(
     )  # fmt: skip
     conn.commit()
     return int(cur.lastrowid)
+
+
+def insert_verified(
+    conn: sqlite3.Connection,
+    document_id: int,
+    values: dict[str, Any],
+    *,
+    based_on: int | None,
+    commit: bool = True,
+) -> int:
+    """Store a person's answer for a document: it outranks every read, now and later
+    (current_extraction). `based_on`: the answer they reviewed, kept as it was."""
+    cols = [c for c in EXTRACTION_FIELDS if c != "confidence"]
+    cur = conn.execute(
+        f"INSERT INTO extractions (document_id, {', '.join(cols)}, confidence, needs_review, "
+        "human_verified, model, prompt_version, review_reasons, based_on, created_at) "
+        f"VALUES (?, {', '.join('?' * len(cols))}, 1.0, 0, 1, NULL, 'human', '[]', ?, ?)",
+        (document_id, *[values.get(c) for c in cols], based_on, _now()),
+    )
+    if commit:
+        conn.commit()
+    return int(cur.lastrowid)
+
+
+def last_failure(conn: sqlite3.Connection, document_id: int) -> str | None:
+    row = conn.execute(
+        "SELECT error FROM extraction_failures WHERE document_id = ? "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (document_id,),
+    ).fetchone()
+    return row["error"] if row else None
 
 
 def insert_failure(
@@ -351,8 +382,6 @@ def documents_to_extract(conn: sqlite3.Connection, limit: int | None = None) -> 
 def review_queue(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Documents waiting for a person: their current answer needs review, or every read failed.
     Oldest first. Each item has `reasons` (a list) and the current answer's fields, if any."""
-    import json
-
     docs = conn.execute(
         "SELECT d.id FROM documents d WHERE d.parse_status = ? "
         "AND (d.source != 'local' "
@@ -360,26 +389,27 @@ def review_queue(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         "ORDER BY d.id",
         (PARSE_OK,),
     ).fetchall()
-    queue = []
-    for (doc_id,) in docs:
-        row = current_extraction(conn, doc_id)
-        if row is not None:
-            if row["needs_review"] and not row["human_verified"]:
-                item = {k: row[k] for k in _EXTRACTION_FIELDS}
-                item.update(document_id=doc_id, extraction_id=row["id"],
-                            reasons=json.loads(row["review_reasons"]))  # fmt: skip
-                queue.append(item)
-        elif failed_reads_since_last_answer(conn, doc_id) >= MAX_FAILED_READS:
-            last = conn.execute(
-                "SELECT error FROM extraction_failures WHERE document_id = ? "
-                "ORDER BY created_at DESC, id DESC LIMIT 1",
-                (doc_id,),
-            ).fetchone()
-            queue.append(
-                {"document_id": doc_id, "extraction_id": None,
-                 "reasons": [f"no answer from the model ({last['error']})"]}
-            )  # fmt: skip
-    return queue
+    return [item for (doc_id,) in docs if (item := review_item(conn, doc_id)) is not None]
+
+
+def review_item(conn: sqlite3.Connection, doc_id: int) -> dict[str, Any] | None:
+    """The document's place in the review queue (its reasons and current answer's fields), or
+    None: it isn't waiting for a person. Doesn't check that the document is parsed and still on
+    disk; review_queue does."""
+    import json
+
+    row = current_extraction(conn, doc_id)
+    if row is not None:
+        if row["needs_review"] and not row["human_verified"]:
+            item = {k: row[k] for k in EXTRACTION_FIELDS}
+            item.update(document_id=doc_id, extraction_id=row["id"],
+                        reasons=json.loads(row["review_reasons"]))  # fmt: skip
+            return item
+        return None
+    if failed_reads_since_last_answer(conn, doc_id) >= MAX_FAILED_READS:
+        reason = f"no answer from the model ({last_failure(conn, doc_id)})"
+        return {"document_id": doc_id, "extraction_id": None, "reasons": [reason]}
+    return None
 
 
 # ---- F2: model calls ----------------------------------------------------------------------

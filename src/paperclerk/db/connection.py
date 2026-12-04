@@ -114,6 +114,10 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
     # 9: text recognised on the device from scanned pages (ingest/ocr.py), kept apart from the
     #    document's own text.
     ("ALTER TABLE document_pages ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''",),
+    # 10: F2 review. A person's answer is a row of its own (human_verified = 1), so the model's
+    #     answer stays as it was; based_on is the answer they had in front of them (NULL: they
+    #     filled in a document the model gave no answer for).
+    ("ALTER TABLE extractions ADD COLUMN based_on INTEGER REFERENCES extractions(id)",),
 )
 
 

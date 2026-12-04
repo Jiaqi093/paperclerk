@@ -1,3 +1,17 @@
-from paperclerk.core.service import PaperClerk, ScanInProgress, ScanResult
+from paperclerk.core.service import (
+    AnswerChanged,
+    NoSuchDocument,
+    PaperClerk,
+    ScanInProgress,
+    ScanResult,
+    VerifyResult,
+)
 
-__all__ = ["PaperClerk", "ScanInProgress", "ScanResult"]
+__all__ = [
+    "AnswerChanged",
+    "NoSuchDocument",
+    "PaperClerk",
+    "ScanInProgress",
+    "ScanResult",
+    "VerifyResult",
+]

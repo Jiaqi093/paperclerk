@@ -94,7 +94,7 @@ def review(config: Path = ConfigOpt) -> None:
         what = " ".join(
             str(item[k]) for k in ("doc_type", "vendor", "amount", "due_date") if item.get(k)
         )
-        typer.echo(f"{item['document_id']:>5}  {what or '(no answer)'}")
+        typer.echo(f"{item['document_id']:>5}  {item['file_name']}  {what or '(no answer)'}")
         for reason in item["reasons"]:
             typer.echo(f"         - {reason}")
 
