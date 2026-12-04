@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type DocumentOut, type ScanOut } from "@/lib/api";
 
@@ -108,7 +109,7 @@ export default function DocumentsPage() {
   }
 
   return (
-    <section>
+    <section className="mx-auto max-w-5xl">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Documents</h1>
         <button
@@ -144,7 +145,15 @@ export default function DocumentsPage() {
             <tr key={d.id} className="border-b border-zinc-100 hover:bg-zinc-50">
               <td className="p-2 tabular-nums">{d.id}</td>
               <td className="p-2" title={d.path ?? ""}>
-                {d.path ? fileName(d.path) : "—"}
+                {d.parse_status === "ok" ? (
+                  <Link href={`/documents/${d.id}`} className="text-blue-600 hover:underline">
+                    {d.path ? fileName(d.path) : `Document ${d.id}`}
+                  </Link>
+                ) : d.path ? (
+                  fileName(d.path)
+                ) : (
+                  "—"
+                )}
               </td>
               <td className="p-2">{d.source}</td>
               <td className="p-2 text-zinc-500">{d.mime_type ?? "—"}</td>

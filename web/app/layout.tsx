@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import ReviewCount from "./components/ReviewCount";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -18,11 +19,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <Link href="/" className="text-blue-600 hover:underline">
               Documents
             </Link>
+            <ReviewCount />
             <span className="text-zinc-400">Bills (soon)</span>
             <span className="text-zinc-400">Organize (soon)</span>
           </nav>
         </header>
-        <main className="mx-auto max-w-5xl p-6">{children}</main>
+        <main className="p-6">{children}</main>
       </body>
     </html>
   );

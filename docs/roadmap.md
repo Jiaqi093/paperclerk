@@ -157,8 +157,14 @@ first real numbers.
       tried once more on the next run, then waits for review. A new prompt or model doesn't
       re-read documents already read: that's a deliberate re-read (to do: a command for it,
       with a way to skip the cache).
-- [ ] Review queue in the web UI: confirm or correct fields; corrected rows marked
-      `human_verified`
+- [x] Review queue in the web UI (`/review`): each document next to its original (PDF, image
+      or text) and its text with the model's quotes marked; confirm, correct, "not a bill", or
+      skip; Enter / S / J / K. A person's answer is a row of its own (`human_verified`,
+      `based_on` the answer they saw), so the model's answer stays for evals; it outranks
+      every read. A value not written in the document, or values that don't go together, ask
+      "are you sure?" first. Any document's answer can be corrected from its own page
+      (`/documents/{id}`). The API answers only requests addressed to this machine. To do:
+      export corrections as eval labels.
 - [x] `llm_calls` table _(new)_: model, input/output/cached tokens, latency, cost, purpose
       (read / retry / stronger model / second read) for every call; `paperclerk usage` sums it
       per day and model. Still to do: a small usage panel in the UI.
