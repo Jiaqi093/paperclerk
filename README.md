@@ -35,7 +35,7 @@ Design decisions and trade-offs live in [docs/architecture.md](docs/architecture
 | # | Feature | Status |
 |---|---|---|
 | F1 | Local file ingest & incremental indexing | ✅ PDF, DOCX, images, text; per-page text; scans flagged for vision |
-| F2 | Classification & structured extraction with confidence + review queue | 🟡 core done: extraction with quotes, source/evidence check, library or review, cost log and cache; review UI and background jobs next |
+| F2 | Classification & structured extraction with confidence + review queue | 🟡 extraction with quotes, source/evidence check (scans checked against on-device OCR), library or review, review UI, cost log and cache; background jobs next |
 | F3 | Gmail (read-only) sync, cross-source dedupe | ⚪ |
 | F4 | Organize agent: plan → preview → approve → execute, with undo | ⚪ |
 | F5 | Bills dashboard + Q&A with citations | ⚪ |
@@ -96,13 +96,14 @@ cp .env.example .env                  # set ANTHROPIC_API_KEY
 uv sync --group dev
 uv run paperclerk init
 uv run paperclerk scan
+uv run paperclerk extract             # read new documents with Claude (asks above $1)
 uv run paperclerk serve               # http://127.0.0.1:8000/docs
 
 # frontend (new terminal)
 cd web
 cp .env.example .env.local
 npm install
-npm run dev                           # http://localhost:3000
+npm run dev                           # http://localhost:3000 (review queue: /review)
 ```
 
 Tests: `uv run pytest`
