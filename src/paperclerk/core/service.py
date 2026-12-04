@@ -140,6 +140,68 @@ class ExtractRunResult:
     stopped: str | None = None  # why the run stopped early (the monthly budget)
 
 
+class NoSuchDocument(LookupError):
+    pass
+
+
+class AnswerChanged(RuntimeError):
+    """The answer a person reviewed is no longer the document's answer (read again, or
+    verified in another window)."""
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    saved: bool
+    extraction_id: int | None
+    warnings: list[str]  # values not written in the document (saved anyway with force)
+
+
+def _odd_combinations(extraction: Any) -> list[str]:
+    """Values that don't go together, likely a slip (a person may still mean them)."""
+    e, warnings = extraction, []
+    if e.amount is not None and e.currency is None:
+        warnings.append("an amount with no currency")
+    if e.period is not None and e.is_recurring is False:
+        warnings.append(f"repeats {e.period} but marked as not recurring")
+    if e.issue_date and e.due_date and e.due_date < e.issue_date:
+        warnings.append("the due date is before the issue date")
+    if e.doc_type in ("disposable", "other") and (e.amount is not None or e.due_date):
+        warnings.append(f"marked {e.doc_type} but has an amount or due date")
+    return warnings
+
+
+def _not_in_document(extraction: Any, pages: list[Page]) -> list[str]:
+    """For each company, amount and date given, a warning if the document's text (and the
+    text recognised on its scanned pages) doesn't show it."""
+    from paperclerk.extract.source_check import (
+        LITERAL_FIELDS,
+        amount_in_text,
+        date_in_text,
+        vendor_in_text,
+    )
+
+    text = ocr.check_text(pages)
+    scanned_unread = any(p.needs_vision and not p.ocr_text for p in pages)
+    labels = {"vendor": "company", "amount": "amount", "issue_date": "issue date",
+              "due_date": "due date"}  # fmt: skip
+    where = " (it may be on a scanned page, which can't be checked)" if scanned_unread else ""
+    warnings = []
+    for name in LITERAL_FIELDS:
+        value = getattr(extraction, name)
+        if value is None:
+            continue
+        if name == "vendor":
+            found = vendor_in_text(value, text)
+        elif name == "amount":
+            found = amount_in_text(value, text)
+        else:
+            found = date_in_text(value, text, document=text)
+        if not found:
+            shown = f"{value:.2f}" if name == "amount" else value
+            warnings.append(f"{labels[name]} {shown} isn't written in the document{where}")
+    return warnings
+
+
 class BudgetReached(Exception):
     pass
 
@@ -616,8 +678,142 @@ class PaperClerk:
             result.accepted += 1
 
     def review_queue(self) -> list[dict[str, Any]]:
+        """Documents waiting for a person, oldest first, each with its file name."""
         with self._db_lock:
-            return repo.review_queue(self.conn)
+            queue = repo.review_queue(self.conn)
+            for item in queue:
+                item["file_name"] = self._file_name(item["document_id"])
+            return queue
+
+    def _file_name(self, doc_id: int) -> str:
+        row = self.conn.execute(
+            "SELECT MIN(path) FROM document_paths WHERE document_id = ?", (doc_id,)
+        ).fetchone()
+        return Path(row[0]).name if row and row[0] else ""
+
+    def document(self, doc_id: int) -> dict[str, Any] | None:
+        """One document as the review page shows it: its pages' text (and text recognised on
+        scanned pages), and its current answer with the quotes and the reasons it's in review.
+        None: no such document."""
+        import json
+
+        with self._db_lock:
+            row = self.conn.execute(
+                "SELECT id, mime_type, source, parse_status FROM documents WHERE id = ?",
+                (doc_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            pages = repo.get_pages(self.conn, doc_id)
+            current = repo.current_extraction(self.conn, doc_id)
+            answer = None
+            if current is not None:
+                answer = {k: current[k] for k in repo.EXTRACTION_FIELDS}
+                answer.update(
+                    id=current["id"],
+                    is_recurring=None if current["is_recurring"] is None
+                    else bool(current["is_recurring"]),
+                    model=current["model"],
+                    human_verified=bool(current["human_verified"]),
+                    reasons=json.loads(current["review_reasons"]),
+                    evidence=json.loads(current["evidence_json"])
+                    if current["evidence_json"] else None,
+                    created_at=current["created_at"],
+                )  # fmt: skip
+            on_disk = self.conn.execute(
+                "SELECT 1 FROM document_paths WHERE document_id = ?", (doc_id,)
+            ).fetchone()
+            in_review = (
+                row["parse_status"] == repo.PARSE_OK
+                and (row["source"] != "local" or on_disk is not None)
+                and repo.review_item(self.conn, doc_id) is not None
+            )
+            return {
+                "id": row["id"],
+                "file_name": self._file_name(doc_id),
+                "mime_type": row["mime_type"],
+                "source": row["source"],
+                "parse_status": row["parse_status"],
+                "pages": [
+                    {"text": p.text, "needs_vision": p.needs_vision, "ocr_text": p.ocr_text}
+                    for p in pages
+                ],
+                "answer": answer,
+                "in_review": in_review,
+                "failure": repo.last_failure(self.conn, doc_id) if answer is None else None,
+            }
+
+    def document_file(self, doc_id: int) -> tuple[bytes, str] | None:
+        """The document's own bytes and type, from a local path that still holds its content
+        (never downloaded from the cloud). None: no such document, or no local copy."""
+        with self._db_lock:
+            row = self.conn.execute(
+                "SELECT sha256, mime_type FROM documents WHERE id = ?", (doc_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            paths = [
+                r[0]
+                for r in self.conn.execute(
+                    "SELECT path FROM document_paths WHERE document_id = ? ORDER BY path",
+                    (doc_id,),
+                )
+            ]
+        data = _read_content(paths, row["sha256"])
+        if data is None:
+            return None
+        return data, row["mime_type"] or "application/octet-stream"
+
+    def verify(
+        self, doc_id: int, values: dict[str, Any], *, based_on: int | None, force: bool = False
+    ) -> VerifyResult:
+        """A person's answer for a document (review: confirm, correct, or fill in). Stored as an
+        answer of its own that outranks every read; the model's answer stays as it was.
+
+        `based_on`: the answer the person had in front of them (None: there was none). If the
+        document's answer has changed since, nothing is saved (AnswerChanged).
+
+        A company, amount or date that isn't written in the document is the person's call, not
+        a fabrication: it's a warning, and without `force` nothing is saved, so the page can
+        ask "are you sure?" first."""
+        from paperclerk.extract.schemas import Extraction
+
+        values = dict(values)
+        if isinstance(values.get("vendor"), str):
+            values["vendor"] = values["vendor"].strip() or None
+        amount = values.get("amount")
+        if amount is not None and abs(round(amount, 2) - amount) > 1e-9:
+            raise ValueError("an amount has at most 2 decimal places")
+        extraction = Extraction.model_validate({**values, "confidence": 1.0, "evidence": None})
+        with self._db_lock:
+            row = self.conn.execute(
+                "SELECT parse_status FROM documents WHERE id = ?", (doc_id,)
+            ).fetchone()
+            if row is None:
+                raise NoSuchDocument(doc_id)
+            if row["parse_status"] != repo.PARSE_OK:
+                raise ValueError("this document couldn't be read, so it has no answer to review")
+            warnings = _not_in_document(extraction, repo.get_pages(self.conn, doc_id))
+            warnings += _odd_combinations(extraction)
+            if warnings and not force:
+                return VerifyResult(False, None, warnings)
+            try:
+                if not self.conn.in_transaction:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                current = repo.current_extraction(self.conn, doc_id)
+                if (current["id"] if current is not None else None) != based_on:
+                    raise AnswerChanged(
+                        "this document's answer changed since you opened it; reload it"
+                    )
+                new_id = repo.insert_verified(
+                    self.conn, doc_id, extraction.model_dump(mode="json"), based_on=based_on,
+                    commit=False,
+                )  # fmt: skip
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+        return VerifyResult(True, new_id, warnings)
 
     # ---- F4: organize -------------------------------------------------------------------------
     def propose_plan(self) -> Any:
