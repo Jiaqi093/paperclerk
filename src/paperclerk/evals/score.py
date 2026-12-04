@@ -54,7 +54,7 @@ class DocResult:
 
 
 def judge_document(
-    label: Label, prediction: Prediction | None, text: str, threshold: float
+    label: Label, prediction: Prediction | None, text: str, threshold: float, *, ocr: bool = False
 ) -> DocResult:
     if prediction is None or prediction.output is None:
         # Nothing enters the library; the document needs a person anyway.
@@ -69,7 +69,7 @@ def judge_document(
         reasons.append(f"confidence {out.confidence:.2f}")
     # The same check F2 runs before anything enters the library (company, amount and dates
     # written in the document, each quoted from it), so the red line here is the real one.
-    reasons.extend(str(problem) for problem in verify.check(out, text))
+    reasons.extend(str(problem) for problem in verify.check(out, text, ocr=ocr))
     return DocResult(label, prediction, outcomes, fully_correct, bool(reasons), tuple(reasons))
 
 
@@ -227,11 +227,16 @@ def score(
     predictions: list[Prediction],
     texts: dict[str, str],
     threshold: float,
+    *,
+    ocr: bool = False,
 ) -> Report:
+    """`ocr`: `texts` include text recognised on scanned pages (data.read_texts(ocr=True)), checked
+    as F2 checks it with llm.check_scans_with_ocr."""
     by_file = {p.file: p for p in predictions}
     labelled = {lab.file for lab in labels}
     docs = [
-        judge_document(lab, by_file.get(lab.file), texts[lab.file], threshold) for lab in labels
+        judge_document(lab, by_file.get(lab.file), texts[lab.file], threshold, ocr=ocr)
+        for lab in labels
     ]
     return Report(
         docs=docs,

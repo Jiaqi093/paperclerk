@@ -3,7 +3,9 @@
 
 1. Source check: each company, amount and date the model gave is written in the document.
 2. Evidence check: for each of them the model quoted the document, the quote really is in the
-   document, and the quote shows that value.
+   document, and the quote shows that value. Spaces and punctuation in the quote don't count,
+   except inside numbers; against text recognised on a scan, letters may differ a little, numbers
+   never (see _quote_in).
 
 Neither check changes the answer. Each problem is a reason to send the document to review.
 
@@ -71,7 +73,7 @@ def check(
         quote = getattr(evidence, field, None) if evidence is not None else None
         if not quote or not quote.strip():
             problems.append(Problem(field, "no quote from the document"))
-        elif not _quote_in(quote, flat_text):
+        elif not _quote_in(quote, flat_text, letters_may_differ=ocr):
             problems.append(Problem(field, "quote not in the document", has_scanned_pages, ocr))
         elif not _shows(field, value, quote, document=text):
             problems.append(Problem(field, "quote doesn't show this value"))
@@ -93,21 +95,168 @@ def badness(problems: list[Problem]) -> int:
     return sum(_WEIGHT.get(p.what, 1) for p in problems)
 
 
-def _quote_in(quote: str, flat_text: str) -> bool:
-    """The quote is in the document as whole words and numbers: "5 Aug 2026" isn't found in
-    "15 Aug 2026", nor "36.46" in "236.46"."""
+_NUMBERS = re.compile(r"-?\d+(?:[^\w\s]+\d+|(?: \d+))*")
+_MONTHS = frozenset(
+    "jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june "
+    "july august september october november december".split()
+)
+
+
+def _quote_in(quote: str, flat_text: str, *, letters_may_differ: bool = False) -> bool:
+    """The quote is in the document, as whole words and numbers: "5 Aug 2026" isn't found in
+    "15 Aug 2026", nor "36.46" in "236.46", nor "$50.00" in "-$50.00".
+
+    Spaces and punctuation don't count ("Net Total: RM 23.80" is "NetTotal RM23.80"), except in
+    a number: "23.80" isn't "2,380", "01/08" isn't "01-08", "2 23.80" isn't "22 3.80", and a
+    minus sign or bracket before a number ("-$50.00", "($50.00)": a credit) is kept.
+
+    `letters_may_differ` (checking against text recognised on a scan, which misreads letters):
+    in the recognised text, after ocr.SEPARATOR, the quote also counts as found with one letter
+    misread, left out or added ("GSl" for "GST"), as long as every number and month name is the
+    same: "Incl" isn't "Excl", nor "Jun" "Jul". Never in the document's own text."""
+    from paperclerk.ingest.ocr import SEPARATOR
+
     flat_quote = _flat(quote)
-    if not flat_quote:
+    q, _ = _compact(flat_quote)
+    if not q:
         return False
-    # Boundaries only where the quote starts or ends with a letter or digit, so "$264.37" is
-    # found in "AUD$264.37". A number can't be cut out of a longer one at a separator either:
-    # "200.00" isn't in "1,200.00", nor "$1,200" in "$1,200.00".
-    before = after = ""
-    if flat_quote[0].isalnum():
-        before = r"(?<![^\W_])" + (r"(?<!\d[.,])" if flat_quote[0].isdigit() else "")
-    if flat_quote[-1].isalnum():
-        after = r"(?![^\W_])" + (r"(?![.,]\d)" if flat_quote[-1].isdigit() else "")
-    return re.search(before + re.escape(flat_quote) + after, flat_text) is not None
+    for i, segment in enumerate(flat_text.split(SEPARATOR.strip())):
+        t, at = _compact(segment)
+        if _found(q, t, at, segment):
+            return True
+        if letters_may_differ and i > 0 and _found_alike(q, _months(flat_quote), t, at, segment):
+            return True
+    return False
+
+
+def _compact(flat: str) -> tuple[str, list[int]]:
+    """`flat` with spaces and punctuation left out, except: punctuation between two digits (a
+    space only, kept as one space), and a minus sign or opening bracket before a number, kept as
+    "-". For each character kept, its position in `flat`."""
+    out: list[str] = []
+    at: list[int] = []
+    i, n = 0, len(flat)
+    while i < n:
+        if flat[i].isalnum():
+            out.append(flat[i])
+            at.append(i)
+            i += 1
+            continue
+        j = i
+        while j < n and not flat[j].isalnum():
+            j += 1
+        digit_after = j < n and flat[j].isdigit()
+        run = flat[i:j]
+        if digit_after and i > 0 and flat[i - 1].isdigit():  # inside a number
+            # "1,200.00", "01/08": kept as written. A gap ("2 23.80", "2026 - 30/09") is a space.
+            gap = run[0].isspace() and run[-1].isspace()
+            marks = [] if gap else [(k, flat[k]) for k in range(i, j) if not flat[k].isspace()]
+            for k, ch in marks or [(i, " ")]:
+                out.append(ch)
+                at.append(k)
+        elif digit_after:
+            sign = _sign(flat, i, j)
+            if sign is not None:
+                out.append("-")
+                at.append(sign)
+        i = j
+    return "".join(out), at
+
+
+_SIGN_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _sign(flat: str, i: int, j: int) -> int | None:
+    """Where the minus sign is in flat[i:j], the run before the number at j: "-50.00",
+    "-$50.00", "($50.00)", "Balance-$50.00". Only a currency sign may come between it and the
+    number, and a bracket counts only when one closes right after the number ("(15 Aug 2026)"
+    isn't a credit, nor "Amount due - $23.80")."""
+    k = j - 1
+    while k >= i and flat[k] in "$€£¥":
+        k -= 1
+    if k < i:
+        return None
+    if flat[k] in "-−":
+        return k
+    if flat[k] == "(":
+        end = _SIGN_NUMBER.match(flat, j).end()
+        return k if end < len(flat) and flat[end] == ")" else None
+    return None
+
+
+def _edges_ok(flat: str, start: int, end: int) -> bool:
+    """flat[start:end] starts and ends a word or number: no letter or digit just outside it, and
+    no number it was cut from ("200.00" out of "1,200.00")."""
+    if start > 0 and flat[start - 1].isalnum():
+        return False
+    if end < len(flat) and flat[end].isalnum():
+        return False
+    cut_before = start > 1 and flat[start - 1] in ".," and flat[start - 2].isdigit()
+    cut_after = end + 1 < len(flat) and flat[end] in ".," and flat[end + 1].isdigit()
+    return not (flat[start].isdigit() and cut_before or flat[end - 1].isdigit() and cut_after)
+
+
+def _whole(q: str, t: str, at: list[int], flat: str, k: int, size: int) -> bool:
+    """t[k:k+size] is a whole run of words and numbers, without a sign cut off its start."""
+    if k > 0 and t[k - 1] == "-" and q[0] != "-":
+        return False
+    return _edges_ok(flat, at[k], at[k + size - 1] + 1)
+
+
+def _found(q: str, t: str, at: list[int], flat: str) -> bool:
+    k = t.find(q)
+    while k != -1:
+        if _whole(q, t, at, flat, k, len(q)):
+            return True
+        k = t.find(q, k + 1)
+    return False
+
+
+def _found_alike(q: str, months: list[str], t: str, at: list[int], flat: str) -> bool:
+    """q in t with one letter different, misread, left out or added. Either half of q is in
+    t exactly, so only the places where one is are tried."""
+    if len(q) < 4:
+        return False
+    half = len(q) // 2
+    starts: set[int] = set()
+    for part, offset in ((q[:half], 0), (q[half:], half)):
+        k = t.find(part)
+        while k != -1:
+            starts.update(k - offset + d for d in (-1, 0, 1))
+            k = t.find(part, k + 1)
+    numbers = _NUMBERS.findall(q)
+    for k in sorted(starts):
+        for size in (len(q), len(q) - 1, len(q) + 1):
+            if k < 0 or k + size > len(t):
+                continue
+            window = t[k : k + size]
+            if (
+                _one_letter_apart(q, window)
+                and _NUMBERS.findall(window) == numbers
+                and _months(flat[at[k] : at[k + size - 1] + 1]) == months
+                and _whole(q, t, at, flat, k, size)
+            ):
+                return True
+    return False
+
+
+def _one_letter_apart(a: str, b: str) -> bool:
+    """a and b differ by exactly one letter changed, left out or added."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [(x, y) for x, y in zip(a, b, strict=True) if x != y]
+        return len(diff) == 1 and diff[0][0].isalpha() and diff[0][1].isalpha()
+    short, long = (a, b) if len(a) < len(b) else (b, a)
+    for i, ch in enumerate(long):
+        if long[:i] + long[i + 1 :] == short:
+            return ch.isalpha()
+    return False
+
+
+def _months(flat: str) -> list[str]:
+    """The month names among the words of `flat`, in order."""
+    return [w for w in re.findall(r"[^\W\d_]+", flat) if w in _MONTHS]
 
 
 def _shows(field: str, value, text: str, *, document: str | None = None) -> bool:

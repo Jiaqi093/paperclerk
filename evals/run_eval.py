@@ -84,7 +84,7 @@ def main() -> None:
             f" (e.g. {missing[0]}); paths must match the labels' file names"
         )
 
-    report = score(labels, predictions, texts, threshold)
+    report = score(labels, predictions, texts, threshold, ocr=args.ocr)
     history_path = EVALS / "results.jsonl"
     previous = previous_run(load_history(history_path), report.fingerprint)
     print(render(report, previous))
