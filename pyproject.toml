@@ -16,6 +16,7 @@ dependencies = [
     "pypdfium2>=5",
     "charset-normalizer>=3.3",
     "pillow>=11",
+    "pyobjc-framework-vision>=11 ; sys_platform == 'darwin'",
 ]
 
 [project.scripts]

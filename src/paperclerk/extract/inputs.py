@@ -192,6 +192,24 @@ class _Budget:
         return True
 
 
+def page_images(mime_type: str, data: bytes, pages: list[int]):
+    """(page number, JPEG) for each image of these pages, as the model would be shown them.
+    Pages with no image to make are left out."""
+    if mime_type == "application/pdf":
+        with contextlib.closing(_render_pdf_pages(data, pages)) as rendered:
+            for page_no, jpeg in rendered:
+                if jpeg is not None:
+                    yield page_no, jpeg
+    elif mime_type.startswith("image/"):
+        jpeg, _ = _normalize(data)
+        if jpeg is not None:
+            yield 1, jpeg
+    elif mime_type.endswith("wordprocessingml.document"):
+        for jpeg, _ in _docx_images(data):
+            if jpeg is not None:
+                yield 1, jpeg
+
+
 def _images_for(
     mime_type: str, data: bytes, pages: list[int], token_budget: int
 ) -> tuple[list[ImageInput], list[str]]:

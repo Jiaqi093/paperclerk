@@ -23,6 +23,10 @@ class LLMSettings(BaseModel):
     # reads them too.
     vision_model: str | None = "claude-opus-5-5"
     review_threshold: float = Field(0.8, ge=0.0, le=1.0)
+    # Check values read from scanned pages against text recognised on the device (macOS), so a
+    # scan whose values both readings agree on needn't wait for review. Off until evals show
+    # the red line holds with it.
+    check_scans_with_ocr: bool = False
     # `paperclerk extract` asks before a run expected to cost more than this (USD).
     confirm_above_usd: float = Field(1.0, ge=0.0)
     # Stop reading for the rest of the month once model calls have cost this much (USD).

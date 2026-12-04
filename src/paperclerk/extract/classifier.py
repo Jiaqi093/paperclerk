@@ -152,15 +152,21 @@ def extract(
     client_for: Callable[[str], LLMClient],
     vision_model: str | None = None,
     effort: Effort | None = None,
+    check_with_ocr: bool = False,
 ) -> ExtractionResult:
     """`data` is the file's bytes, the same ones `doc` was parsed from. `client_for` gives a
-    client for a model name (llm.anthropic_client.client_for; tests pass a fake one)."""
+    client for a model name (llm.anthropic_client.client_for; tests pass a fake one).
+    `check_with_ocr`: check against the text recognised on scanned pages too (never sent to the
+    model)."""
+    from paperclerk.ingest.ocr import check_text
+
     model_input = build_input(doc, data, file_name)
     if model_input.images and vision_model:
         model = vision_model
     return extract_input(
         model_input,
-        doc.text,
+        check_text(doc.pages) if check_with_ocr else doc.text,
+        checked_with_ocr=check_with_ocr,
         has_scanned_pages=doc.needs_vision,
         has_text_pages=any(p.text.strip() and not p.needs_vision for p in doc.pages),
         model=model,
@@ -175,6 +181,7 @@ def extract_input(
     *,
     has_scanned_pages: bool,
     has_text_pages: bool = True,
+    checked_with_ocr: bool = False,
     model: str,
     client_for: Callable[[str], LLMClient],
     effort: Effort | None = None,
@@ -232,13 +239,15 @@ def extract_input(
         return result(None, None, [], None)
 
     # 2. Check it against the document; on a fixable problem, one more read by a stronger model.
-    problems = verify.check(kept, text, has_scanned_pages=has_scanned_pages)
+    problems = verify.check(kept, text, has_scanned_pages=has_scanned_pages, ocr=checked_with_ocr)
     better = stronger(asked)
     checkable = verify.can_retry(problems) or has_text_pages
     if problems and checkable and better:
         second, second_model, _ = ask(better, second_read=True)
         if second is not None:
-            second_problems = verify.check(second, text, has_scanned_pages=has_scanned_pages)
+            second_problems = verify.check(
+                second, text, has_scanned_pages=has_scanned_pages, ocr=checked_with_ocr
+            )
             dropped = sum(
                 1
                 for f in LITERAL_FIELDS

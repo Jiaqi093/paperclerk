@@ -50,7 +50,8 @@ class DocxParser:
 
     suffixes = frozenset({".docx"})
     # 2: a picture inside a tracked deletion no longer makes the document look scanned
-    version = 2
+    # 3: scanned bodies get on-device OCR text (added after parsing, see ingest/ocr.py)
+    version = 3
 
     def parse(self, data: bytes, path: Path) -> ParsedDocument:
         if data.startswith(OLE_MAGIC):

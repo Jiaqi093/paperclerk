@@ -128,18 +128,23 @@ def _replace_pages(conn: sqlite3.Connection, document_id: int, pages: Sequence[P
     # No commit: callers wrap this and the documents row in one transaction.
     conn.execute("DELETE FROM document_pages WHERE document_id = ?", (document_id,))
     conn.executemany(
-        "INSERT INTO document_pages (document_id, page_no, text, needs_vision) VALUES (?, ?, ?, ?)",
-        [(document_id, i, p.text, int(p.needs_vision)) for i, p in enumerate(pages, start=1)],
+        "INSERT INTO document_pages (document_id, page_no, text, needs_vision, ocr_text) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [
+            (document_id, i, p.text, int(p.needs_vision), p.ocr_text)
+            for i, p in enumerate(pages, start=1)
+        ],
     )
 
 
 def get_pages(conn: sqlite3.Connection, document_id: int) -> list[Page]:
     """A document's pages in order (pages[0] is page 1); empty if it has no text."""
     rows = conn.execute(
-        "SELECT text, needs_vision FROM document_pages WHERE document_id = ? ORDER BY page_no",
+        "SELECT text, needs_vision, ocr_text FROM document_pages WHERE document_id = ? "
+        "ORDER BY page_no",
         (document_id,),
     )
-    return [Page(r["text"], bool(r["needs_vision"])) for r in rows]
+    return [Page(r["text"], bool(r["needs_vision"]), r["ocr_text"]) for r in rows]
 
 
 def document_text(conn: sqlite3.Connection, document_id: int) -> str | None:

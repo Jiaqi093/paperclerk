@@ -24,3 +24,12 @@ def inbox(tmp_path: Path) -> Path:
 @pytest.fixture
 def clerk(inbox: Path) -> PaperClerk:
     return PaperClerk(Settings(watched_folders=[inbox]), conn=connect(":memory:"))
+
+
+@pytest.fixture(autouse=True)
+def no_ocr(monkeypatch):
+    """Tests run the same on every system: no on-device OCR unless a test turns it on (the
+    OCR tests do, with a fake recogniser or, on macOS, the real one)."""
+    from paperclerk.ingest import ocr
+
+    monkeypatch.setattr(ocr, "available", lambda: False)

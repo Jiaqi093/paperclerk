@@ -111,6 +111,9 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
     # 8: the effort each call ran at (NULL: the model's default), so the cost estimate learns
     #    from calls made the way the next run will be.
     ("ALTER TABLE llm_calls ADD COLUMN effort TEXT",),
+    # 9: text recognised on the device from scanned pages (ingest/ocr.py), kept apart from the
+    #    document's own text.
+    ("ALTER TABLE document_pages ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''",),
 )
 
 

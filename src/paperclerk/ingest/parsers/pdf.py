@@ -53,7 +53,8 @@ class PdfParser:
     suffixes = frozenset({".pdf"})
     # 2: nearly empty pages aren't sent to vision; U+FFFE read as "-"
     # 3: text drawn as outlines found by lines of ink, not by counting paths
-    version = 3
+    # 4: scanned pages get on-device OCR text (added after parsing, see ingest/ocr.py)
+    version = 4
 
     def parse(self, data: bytes, path: Path) -> ParsedDocument:
         with PDFIUM_LOCK:

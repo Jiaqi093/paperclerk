@@ -1,6 +1,7 @@
 import os
 
 from paperclerk.db import repo
+from paperclerk.ingest.parsers.image import ImageParser
 from paperclerk.ingest.parsers.text import TextParser
 
 
@@ -430,7 +431,7 @@ def test_new_parser_version_with_the_same_text_only_updates_the_version(clerk, m
     r = clerk.scan()
     assert (r.seen, r.updated) == (1, 0)  # parsed again, nothing changed
     assert _version(clerk, "note.txt") == TextParser.version
-    assert _version(clerk, "receipt.png") == 1  # other parsers' files untouched
+    assert _version(clerk, "receipt.png") == ImageParser.version  # untouched
     assert clerk.scan().seen == 0
 
 
