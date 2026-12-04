@@ -30,10 +30,15 @@ def _pipeline_version() -> str:
     # by code that has since changed.
     from importlib import resources
 
-    package = resources.files("paperclerk.extract")
     h = hashlib.sha256()
-    for name in ("inputs.py", "verify.py", "source_check.py", "classifier.py"):
-        h.update(package.joinpath(name).read_bytes())
+    for package, name in (
+        ("paperclerk.extract", "inputs.py"),
+        ("paperclerk.extract", "verify.py"),
+        ("paperclerk.extract", "source_check.py"),
+        ("paperclerk.extract", "classifier.py"),
+        ("paperclerk.ingest", "ocr.py"),  # the text the checks look in, with OCR on
+    ):
+        h.update(resources.files(package).joinpath(name).read_bytes())
     return h.hexdigest()[:12]
 
 

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from paperclerk.extract.classifier import extract
 from paperclerk.extract.schemas import DocType, Evidence, Extraction, ModelAnswer
-from paperclerk.extract.verify import Problem, can_retry, check
+from paperclerk.extract.verify import Problem, _flat, _quote_in, can_retry, check
 from paperclerk.ingest.parsers import Page
 from paperclerk.ingest.parsers.base import ParsedDocument
 from paperclerk.llm.base import LLMError, LLMResult, Usage
@@ -229,7 +231,7 @@ def test_mixed_document_still_gets_a_second_read():
 
 
 def test_second_read_cannot_swap_a_found_value_for_another_without_review():
-    sloppy = _answer(236.46, amount_quote="Amount due: $236.46")  # right, quote not verbatim
+    sloppy = _answer(236.46, amount_quote="Amount owing $236.46")  # right, quote not verbatim
     other = _answer(214.37, amount_quote="This period $214.37")  # wrong, but clean
     result, _ = _run(DOC, b"", {"claude-sonnet-5-5": [sloppy], "claude-opus-5-5": [other]})
     assert result.extraction.amount == 214.37
@@ -286,3 +288,122 @@ def test_shorter_brand_name_is_the_same_company():
 
     assert same_value("vendor", "Origin", "Origin Energy Pty Ltd")
     assert not same_value("vendor", "Origin Energy", "AGL Energy")
+
+
+# --- spaces, punctuation, and letters misread on scans ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "quote, text",
+    [
+        ("Net Total: RM 23.80", "NET TOTAL RM23.80"),
+        ("Total Incl. GST", "Total Incl GST:"),
+        ("Sub-Total 9.00", "Sub Total 9.00"),
+        ("$264.37", "AUD$264.37"),
+        ("2 23.80", "Qty 2 23.80"),
+        ("23. 80", "23.80"),
+        ("Balance -$50.00", "Balance ($50.00)"),  # either way, a credit
+        ("$23.80", "Amount due – $23.80"),  # a dash, not a minus sign
+        ("30/09/2026", "Period 01/07/2026 - 30/09/2026"),
+        ("30 Sep 2026", "Period 1 Jul - 30 Sep 2026"),
+        ("15 Aug 2026", "Due date (15 Aug 2026)"),  # brackets, not a credit
+    ],
+)
+def test_spaces_and_punctuation_dont_count(quote, text):
+    assert _quote_in(quote, _flat(text))
+
+
+@pytest.mark.parametrize(
+    "quote, text",
+    [
+        ("23.80", "Total 2,380"),  # the decimal point is part of the number
+        ("2 23.80", "22 3.80"),  # so is a space between digits
+        ("200.00", "1,200.00"),  # not cut out of a longer number
+        ("5 Aug 2026", "15 Aug 2026"),
+        ("Total 9.00", "Subtotal 9.00"),  # not cut out of a longer word
+        ("23.8", "23.80"),
+        ("Total RM23.80", "NetTotal RM23.80"),
+        ("Account balance $50.00", "Account balance -$50.00 (in credit)"),  # a credit
+        ("Account balance $50.00", "Account balance ($50.00)"),
+        ("$50.00", "-$50.00"),
+        ("Balance $50.00", "Balance-$50.00"),
+        ("Credit 50.00", "Credit-50.00"),
+        ("Due 01/08/2026", "Due 01-08-2026"),
+    ],
+)
+def test_still_whole_words_and_numbers(quote, text):
+    assert not _quote_in(quote, _flat(text))
+    assert not _quote_in(quote, _flat(_scanned(text)), letters_may_differ=True)
+
+
+def _scanned(text: str) -> str:
+    """`text` as recognised on a scanned page."""
+    from paperclerk.ingest.ocr import check_text
+
+    return check_text([Page("", True, text)])
+
+
+@pytest.mark.parametrize(
+    "quote, text",
+    [
+        ("Total Incl. GST RM 23.80", "Total Incl. GSl RM 23.80"),  # a letter misread
+        ("Rounding Adj 0.00", "Rounding Ad) 0.00"),
+        ("Total Incl GST 23.80", "Total Inc GST 23.80"),  # a letter dropped
+    ],
+)
+def test_on_scans_letters_may_differ_a_little(quote, text):
+    assert not _quote_in(quote, _flat(_scanned(text)))
+    assert _quote_in(quote, _flat(_scanned(text)), letters_may_differ=True)
+
+
+@pytest.mark.parametrize(
+    "quote, text",
+    [
+        ("Total RM 23.80", "Total RM 28.80"),  # numbers never differ
+        ("Total RM 23.80", "Total RM 23.8O"),  # not even a digit read as a letter
+        ("SALON DU CHOCOLAT", "SAL0N DU CHOCOLAT"),  # nor a letter read as a digit
+        ("Total 9.00", "Subtotal 9.00"),
+        ("Cash 50.00", "Change 50.00"),  # different words
+        ("Net Total 23.80", "Net Total 1 23.80"),
+        ("Issue date 5 Jun 2026", "Issue date 5 Jul 2026"),  # a month is never misread
+        ("Invoice date 3 May 2026", "Invoice date 3 Mar 2026"),
+        ("Due date Jun 5 2026", "Due dateJul 5 2026"),
+        ("Total Incl GST $100.00", "Total Excl GST $100.00"),  # two letters: another word
+        ("Account balance $50.00", "Account balance -$50.00"),
+        ("Total 9.00", "Totals 9.000"),
+    ],
+)
+def test_on_scans_numbers_and_words_still_must_match(quote, text):
+    assert not _quote_in(quote, _flat(_scanned(text)), letters_may_differ=True)
+
+
+def test_letters_may_differ_only_in_text_recognised_on_a_scan():
+    from paperclerk.ingest.ocr import check_text
+
+    ex = _ex(evidence={**QUOTES, "amount": "Amount dve $236.46"})
+    scanned = check_text([Page(""), Page("", True, TEXT)])
+    assert check(ex, scanned, has_scanned_pages=True, ocr=True) == []
+    # the switch off, or the document's own text: letters must match
+    assert [p.what for p in check(ex, scanned, has_scanned_pages=True)] == [
+        "quote not in the document"
+    ]
+    assert [p.what for p in check(ex, TEXT, ocr=True)] == ["quote not in the document"]
+
+
+def test_a_misread_quote_still_needs_the_value_itself_in_the_document():
+    from paperclerk.ingest.ocr import check_text
+
+    ex = _ex(amount=236.47, evidence={**QUOTES, "amount": "Amount dve $236.47"})
+    scanned = check_text([Page("", True, TEXT)])
+    assert [p.what for p in check(ex, scanned, has_scanned_pages=True, ocr=True)] == [
+        "not in the document"
+    ]
+
+
+def test_letter_tolerance_stays_fast_on_long_scans():
+    import time
+
+    text = _flat(_scanned("lorem ipsum dolor sit amet " * 2500))
+    start = time.perf_counter()
+    assert not _quote_in("Salon du Chocolat Sdn Bhd " * 4, text, letters_may_differ=True)
+    assert time.perf_counter() - start < 1
