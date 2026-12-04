@@ -139,12 +139,13 @@ first real numbers.
 - [x] On-device text recognition for scans (`ingest/ocr.py`, macOS Vision, English and
       Simplified Chinese; free, nothing leaves the machine): recognised at scan time, stored apart
       from the document's own text, never sent to the model. With `llm.check_scans_with_ocr`
-      the source and evidence checks look in it too. Off by default until approved: on the 60
-      SROIE scans (2026-12-03) reviews fell from 60 to 26 with the red line held; the 5 wrong
-      answers that would go into the library are SROIE label differences (registered name vs
-      brand; a subtotal labelled as the total), not misreads. Most remaining reviews are quotes
-      that differ from the OCR text in punctuation or a misread letter ("GSl" for "GST"). Turning
-      the switch off later doesn't revisit answers it already let in.
+      the source and evidence checks look in it too. On by default since 2026-12-04: on the 60
+      SROIE scans reviews fell from 60 to 26 with the red line held, and to 17 once quotes
+      ignored spaces and punctuation (outside numbers) and, in recognised text, one misread
+      letter ("GSl" for "GST"; numbers and month names must match). The 5 wrong answers that go
+      into the library are SROIE label differences (registered name vs brand; a subtotal
+      labelled as the total), not misreads. Turning the switch off later doesn't revisit answers
+      it already let in.
 - [x] Library or review (`extract/review.py`, `paperclerk extract`, `paperclerk review`): a
       document waits for a person when there's no answer, confidence is under
       `review_threshold`, a value fails the check, or a page wasn't shown; every reason is

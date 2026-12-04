@@ -52,6 +52,7 @@ First run, November 2026 (F2 core; text read by Claude Sonnet 5.5, scans by Clau
 | Real bills and receipts (private) | 19 | pass | 0 | **19/19** | 2/19 | $0.010 | 2.6 s |
 | SROIE receipt scans (public) | 60 | pass | 11 | **48/60** | 60/60 | $0.014 | 3.7 s |
 | Real set, read by Claude Haiku 5.5 | 19 | pass | 0 | **19/19** | 3/19 | $0.0006 | 4.2 s |
+| SROIE, same answers checked with on-device OCR | 60 | pass | 1 | **48/60** | **17/60** | $0.014 | 3.7 s |
 
 The real set has no scans, so both rows measure text reading. Haiku matched Sonnet at a
 twelfth of the price of a read ($0.0006 against $0.0075), and needed no second read where
@@ -69,11 +70,17 @@ read took 84 s, a one-off; the rest took 2.5–5 s.
 - **Real set:** 9 of the 19 are hard cases (two totals on one bill, a paid "tax invoice", a
   levy minus a part payment); all right. The 2 reviews were correct answers below the
   confidence threshold.
-- **SROIE:** scans can't be checked against text yet, so every one goes to review and none of
-  the 11 wrong values reached the library. Most "wrong" companies are a naming difference:
-  SROIE labels the registered company ("Gerbang Alaf Restaurants Sdn Bhd"), our rules the brand
-  people know ("McDonald's"); about 4 are real misreads. On-device text recognition, so scans
-  can be checked too, is next on the roadmap.
+- **SROIE:** without text to check against, every scan went to review and none of the 11
+  wrong values reached the library. Most "wrong" companies are a naming difference: SROIE
+  labels the registered company ("Gerbang Alaf Restaurants Sdn Bhd"), our rules the brand
+  people know ("McDonald's"); about 4 are real misreads.
+- **SROIE with on-device OCR** (macOS Vision, free, never sent to the model; on by default,
+  `llm.check_scans_with_ocr`): the same answers checked against the text recognised on each
+  scan. 17 of 60 go to review instead of 60, and the red line holds: the one value not in the
+  recognised text (the 1 under Fabrications) went to review. The 5 wrong answers that go into
+  the library are SROIE label differences (registered name vs brand, a subtotal labelled as the
+  total), not misreads. Only scans read from now on are checked this way: scans already waiting
+  for review stay there.
 
 All runs: [evals/results.md](evals/results.md). Label rules:
 [evals/labeling-guide.md](evals/labeling-guide.md). Methodology: [evals/README.md](evals/README.md).
