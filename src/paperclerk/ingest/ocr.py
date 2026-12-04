@@ -52,6 +52,13 @@ def check_text(pages) -> str:
     return f"{own}{SEPARATOR}{recognised}" if recognised else own
 
 
+def checked_with_ocr(switch_on: bool, pages) -> bool:
+    """Whether a document's answers are checked against recognised text: the switch
+    (llm.check_scans_with_ocr) is on and some page has any. Without recognised text the check
+    is the plain one, so the cache key and the review wording stay as they were."""
+    return switch_on and any(p.ocr_text for p in pages)
+
+
 def _lines(pieces: list[tuple[float, float, float, str]]) -> str:
     """Recognised pieces (y middle, height, x, text) put back into the page's lines: pieces
     whose middles are within half a line height of each other sit on one line, left to right.

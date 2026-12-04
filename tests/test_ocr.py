@@ -84,9 +84,13 @@ def test_ocr_text_is_never_sent_to_the_model(folder, fake_ocr):
 
 
 def test_switch_off_scans_still_wait_for_review(folder, fake_ocr):
-    clerk = _clerk(folder, Model(_answer()))
+    clerk = _clerk(folder, Model(_answer()), check_scans_with_ocr=False)
     r = clerk.classify_pending()
     assert r.review == 1
+
+
+def test_switch_is_on_by_default():
+    assert LLMSettings().check_scans_with_ocr
 
 
 def test_switch_on_values_both_readings_agree_on_enter_the_library(folder, fake_ocr):
@@ -215,10 +219,29 @@ def test_with_the_switch_off_changed_ocr_text_costs_no_re_read(folder, monkeypat
 
     monkeypatch.setattr(ocr, "available", lambda: True)
     monkeypatch.setattr(ocr, "recognize", lambda image: RECEIPT)
-    clerk = _clerk(folder, Model(_answer()))  # switch off
+    clerk = _clerk(folder, Model(_answer()), check_scans_with_ocr=False)
     clerk.classify_pending()
     doc_id = clerk.list_documents()[0]["id"]
     monkeypatch.setattr(ocr, "recognize", lambda image: RECEIPT.replace("23.80", "28.80"))
     monkeypatch.setattr(ImageParser, "version", ImageParser.version + 1)
     assert clerk.scan().updated == 0
     assert repo.current_extraction(clerk.conn, doc_id) is not None
+
+
+def test_switch_on_without_recognised_text_changes_nothing(folder):
+    # no OCR on this system (conftest): the plain check, the plain wording, the old cache key
+    clerk = _clerk(folder, Model(_answer()))  # the default: switch on
+    clerk.classify_pending()
+    [item] = clerk.review_queue()
+    assert any("can't be checked" in reason for reason in item["reasons"])
+    assert not any("recognised" in reason for reason in item["reasons"])
+
+
+def test_only_documents_with_recognised_text_are_checked_with_it():
+    assert ocr.checked_with_ocr(True, [Page("", True, RECEIPT)])
+    assert not ocr.checked_with_ocr(True, [Page("text"), Page("", True)])
+    assert not ocr.checked_with_ocr(False, [Page("", True, RECEIPT)])
+    # so the cache key without recognised text is the one the switch off gives
+    pages, kw = [Page("", True)], dict(model="m", vision_model=None, effort=None)
+    on = cache.cache_key("s", pages, check_with_ocr=ocr.checked_with_ocr(True, pages), **kw)
+    assert on == cache.cache_key("s", pages, **kw)

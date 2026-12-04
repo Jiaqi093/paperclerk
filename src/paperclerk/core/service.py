@@ -469,7 +469,7 @@ class PaperClerk:
                 key = cache.cache_key(
                     row["sha256"], pages, file_name=Path(path).name if path else "",
                     model=llm.model, vision_model=llm.vision_model or None, effort=llm.effort,
-                    check_with_ocr=llm.check_scans_with_ocr,
+                    check_with_ocr=ocr.checked_with_ocr(llm.check_scans_with_ocr, pages),
                 )  # fmt: skip
                 if cache.get(self.conn, key) is None:
                     to_read.append(ParsedDocument(row["mime_type"] or "", tuple(pages)))
@@ -527,7 +527,7 @@ class PaperClerk:
         key = cache.cache_key(
             row["sha256"], pages, file_name=name, model=llm.model,
             vision_model=llm.vision_model or None, effort=llm.effort,
-            check_with_ocr=llm.check_scans_with_ocr,
+            check_with_ocr=ocr.checked_with_ocr(llm.check_scans_with_ocr, pages),
         )  # fmt: skip
         with self._db_lock:
             answer = cache.get(self.conn, key)
@@ -552,7 +552,7 @@ class PaperClerk:
                     vision_model=llm.vision_model or None,
                     effort=llm.effort,
                     client_for=self._client_for,
-                    check_with_ocr=llm.check_scans_with_ocr,
+                    check_with_ocr=ocr.checked_with_ocr(llm.check_scans_with_ocr, pages),
                 )
             except Exception as e:  # one document's trouble never stops the run
                 log.exception("extraction failed for document %s", doc_id)

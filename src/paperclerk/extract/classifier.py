@@ -158,8 +158,9 @@ def extract(
     client for a model name (llm.anthropic_client.client_for; tests pass a fake one).
     `check_with_ocr`: check against the text recognised on scanned pages too (never sent to the
     model)."""
-    from paperclerk.ingest.ocr import check_text
+    from paperclerk.ingest.ocr import check_text, checked_with_ocr
 
+    check_with_ocr = checked_with_ocr(check_with_ocr, doc.pages)
     model_input = build_input(doc, data, file_name)
     if model_input.images and vision_model:
         model = vision_model
