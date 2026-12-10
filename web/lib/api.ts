@@ -103,6 +103,23 @@ export type DocumentDetail = {
 export type VerifyIn = Fields & { based_on: number | null; force: boolean };
 export type VerifyOut = { saved: boolean; extraction_id: number | null; warnings: string[] };
 
+export type Job = {
+  id: number;
+  kind: "scan" | "extract";
+  status: "queued" | "running" | "done" | "failed" | "stopped" | "interrupted";
+  params: Record<string, unknown>;
+  done: number; // files (scan) or documents (read) dealt with
+  total: number | null; // null: not known yet (a scan)
+  current: string | null; // the file being worked on
+  cost_usd: number | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  stop_requested: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -137,7 +154,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<Health>("/api/health"),
   documents: (limit = 100) => request<DocumentOut[]>(`/api/documents?limit=${limit}`),
-  scan: () => request<ScanOut>("/api/scan", { method: "POST" }),
+  // A scan runs as a background job: start it, then wait for it to finish.
+  scan: async (): Promise<ScanOut> => {
+    let job = await request<Job>("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "scan" }),
+    });
+    while (job.status === "queued" || job.status === "running") {
+      await new Promise((r) => setTimeout(r, 500));
+      job = await request<Job>(`/api/jobs/${job.id}`);
+    }
+    if (job.status !== "done" || !job.result) {
+      throw new ApiError(`scan ${job.status}: ${job.error ?? ""}`, 500, job.error);
+    }
+    return job.result as unknown as ScanOut;
+  },
   review: () => request<ReviewItem[]>("/api/review"),
   document: (id: number) => request<DocumentDetail>(`/api/documents/${id}`),
   verify: (id: number, body: VerifyIn) =>

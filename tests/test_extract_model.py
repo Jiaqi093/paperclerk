@@ -148,9 +148,11 @@ def test_client_errors_keep_what_the_call_cost(response, kind):
     assert e.value.cost_usd is not None
 
 
-def _status_error(code: int):
+def _status_error(code: int, headers: dict | None = None):
     request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-    response = httpx.Response(code, request=request, json={"error": {"message": "x"}})
+    response = httpx.Response(
+        code, request=request, json={"error": {"message": "x"}}, headers=headers or {}
+    )
     return anthropic.APIStatusError("x", response=response, body=None)
 
 
@@ -158,8 +160,9 @@ def _status_error(code: int):
     ("error", "kind"),
     [
         (anthropic.APIConnectionError(request=httpx.Request("POST", "https://x")), "api"),
-        (_status_error(429), "api"),
-        (_status_error(529), "api"),
+        (_status_error(429), "busy"),
+        (_status_error(529), "busy"),
+        (_status_error(500), "api"),
         (_status_error(400), "rejected"),
         (_status_error(401), "rejected"),
         (_status_error(413), "rejected"),
@@ -170,6 +173,14 @@ def test_client_api_errors(error, kind):
     with pytest.raises(LLMError) as e:
         client.structured(system="R", user_text="D", schema=ModelAnswer)
     assert e.value.kind == kind and e.value.usage is None
+
+
+@pytest.mark.parametrize(("header", "wait"), [("12", 12.0), ("soon", None), (None, None)])
+def test_busy_says_how_long_the_api_asked_to_wait(header, wait):
+    client, _ = _client(error=_status_error(429, {"retry-after": header} if header else None))
+    with pytest.raises(LLMError) as e:
+        client.structured(system="R", user_text="D", schema=ModelAnswer)
+    assert e.value.kind == "busy" and e.value.retry_after == wait
 
 
 def test_dated_model_name_is_the_same_model():
