@@ -815,9 +815,12 @@ class PaperClerk:
 
     def document(self, doc_id: int) -> dict[str, Any] | None:
         """One document as the review page shows it: its pages' text (and text recognised on
-        scanned pages), and its current answer with the quotes and the reasons it's in review.
-        None: no such document."""
+        scanned pages), and its current answer with the quotes and the reasons it's in review,
+        and the dates written in it (to pick from when filling in a date). None: no such
+        document."""
         import json
+
+        from paperclerk.extract.source_check import dates_in
 
         with self._db_lock:
             row = self.conn.execute(
@@ -850,7 +853,7 @@ class PaperClerk:
                 and (row["source"] != "local" or on_disk is not None)
                 and repo.review_item(self.conn, doc_id) is not None
             )
-            return {
+            detail = {
                 "id": row["id"],
                 "file_name": self._file_name(doc_id),
                 "mime_type": row["mime_type"],
@@ -864,6 +867,9 @@ class PaperClerk:
                 "in_review": in_review,
                 "failure": repo.last_failure(self.conn, doc_id) if answer is None else None,
             }
+        # Outside the lock: finding dates reads all the text, and other requests needn't wait.
+        detail["dates"] = dates_in(ocr.check_text(pages))
+        return detail
 
     def document_file(self, doc_id: int) -> tuple[bytes, str] | None:
         """The document's own bytes and type, from a local path that still holds its content

@@ -13,6 +13,7 @@ import re
 import unicodedata
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 
 from paperclerk.extract.schemas import Extraction
 
@@ -142,6 +143,7 @@ _MONTHS = [
 ]
 
 
+@lru_cache(maxsize=512)
 def _date_patterns(d: date) -> tuple[re.Pattern[str], re.Pattern[str]]:
     """(forms with the year, forms without it)."""
     # The lookaheads stop a shorter match inside a longer word or number: "nov" inside
@@ -217,3 +219,102 @@ def unsupported_fields(extraction: Extraction, text: str) -> list[str]:
         if value is not None and not date_in_text(value, text):
             missing.append(field)
     return missing
+
+
+# ---- dates written in a document, to offer a person filling in a date ----------------------
+
+_MONTH_OF = {name: i + 1 for i, names in enumerate(_MONTHS) for name in names}
+_MON = "|".join(sorted(_MONTH_OF, key=len, reverse=True))
+# Not inside a version or reference number ("v1.2.26", "12/01/2026/5", "Ref 2026-1-1-5"), but
+# a range of two dates joined by a hyphen ("01/11/2025-30/11/2025") gives both.
+_NOT_AFTER = r"(?<![\d])(?<![vV])(?<![vV][\d.])(?<![/\-.]\d)(?<![/.])"
+# After the date: not "/5", ".3" or "-5" (more of a number), but "-30/11/2025" or "-31 Dec".
+_NOT_BEFORE = rf"(?![\d])(?![/.]\d)(?!-\d{{1,2}}(?![\d/.\-]|\s*(?:{_MON})))"
+_DATE_FORMS = re.compile(
+    rf"{_NOT_AFTER}(?:"
+    r"(?P<iy>\d{4})\s*(?P<s0>[/\-.])\s*(?P<im>\d{1,2})\s*(?P=s0)\s*(?P<id>\d{1,2})"  # 2026-01-12
+    # 12/01/26, 12-01-2026; with dots only a four-digit year (1.2.26 is more often a version)
+    r"|(?P<na>\d{1,2})\s*(?P<s1>[/\-])\s*(?P<nb>\d{1,2})\s*(?P=s1)\s*(?P<ny>\d{4}|\d{2})"
+    r"|(?P<pa>\d{1,2})\.(?P<pb>\d{1,2})\.(?P<py>\d{4})"
+    # 12 Jan 2026, 12-Jan-26, 5 Nov. Two digits after it are a year only if not a time or an
+    # amount ("15 Jan 10:30", "5 Jan 12.50"); see _candidates for the rest.
+    rf"|(?P<dd>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?[\s\-]*(?P<dm>{_MON})(?![a-z])\.?"
+    r"(?:[\s\-,]*(?P<dy>\d{4}|\d{2})(?![:.]\d))?"
+    rf"|(?P<mm>{_MON})(?![a-z])\.?\s*(?P<md>\d{{1,2}})(?:st|nd|rd|th)?(?:[\s,]*(?P<my>\d{{4}}))?"
+    rf"){_NOT_BEFORE}",
+    re.IGNORECASE,
+)
+MAX_DATES = 12
+
+
+def _two_digit_year(yy: int, years: set[int]) -> int:
+    """'98' is 1998 if the document prints 1998 (and not 2098), or if 2098 is far off."""
+    late, early = 2000 + yy, 1900 + yy
+    if early in years and late not in years:
+        return early
+    return late if late <= date.today().year + 10 else early
+
+
+def _make(y: int | None, m: int, d: int) -> date | None:
+    try:
+        return date(y, m, d) if y is not None else None
+    except ValueError:
+        return None
+
+
+def _candidates(m: re.Match[str], years: set[int]) -> tuple[date | None, str]:
+    """What one printed date means, and how it's printed. A numeric date reads day first (as
+    in Australia), month first only when the day can't be the month: 05/11/2026 is 5 Nov,
+    11/25/2026 is 25 Nov. A date printed without a year takes the document's only year."""
+    g = m.groupdict()
+    printed = m.group().strip()
+    only_year = next(iter(years)) if len(years) == 1 else None
+
+    def year(text: str) -> int:
+        return _two_digit_year(int(text), years) if len(text) == 2 else int(text)
+
+    if g["iy"]:
+        return _make(int(g["iy"]), int(g["im"]), int(g["id"])), printed
+    if g["na"] or g["pa"]:
+        a, b, y = (int(g["na"]), int(g["nb"]), year(g["ny"])) if g["na"] else (
+            int(g["pa"]), int(g["pb"]), int(g["py"]))  # fmt: skip
+        return (_make(y, b, a) if b <= 12 else _make(y, a, b)), printed
+    if g["dd"]:
+        y: int | None = only_year
+        if g["dy"] and (len(g["dy"]) == 4 or year(g["dy"]) in years):
+            y = year(g["dy"])
+        elif g["dy"]:
+            # Two digits that aren't a year the document prints: a count, not the year
+            # ("5 Jan, 45 items"). Read it as printed without a year.
+            printed = m.group()[: m.start("dy") - m.start()].rstrip(" ,-").strip()
+        return _make(y, _MONTH_OF[g["dm"].lower()], int(g["dd"])), printed
+    y = int(g["my"]) if g["my"] else only_year
+    return _make(y, _MONTH_OF[g["mm"].lower()], int(g["md"])), printed
+
+
+def dates_in(text: str) -> list[dict[str, str]]:
+    """The dates written in a document, in the order they first appear: each as printed, as
+    an ISO date, and the line around it ("Booked on 12/01/26"). Only dates that the source
+    check accepts (date_in_text), so a person who picks one can save it without a warning."""
+    text = unicodedata.normalize("NFKC", text)
+    years = years_in(text)
+    checked: set[date] = set()  # accepted or not: each date is checked once
+    out = []
+    for m in _DATE_FORMS.finditer(text):
+        d, printed = _candidates(m, years)
+        if d is None or d in checked:
+            continue
+        checked.add(d)
+        if not 1900 <= d.year <= date.today().year + 10 or not date_in_text(d, text):
+            continue
+        start = text.rfind("\n", 0, m.start()) + 1
+        end = text.find("\n", m.end())
+        raw = text[start : end if end != -1 else len(text)]
+        lead = len(raw) - len(raw.lstrip())
+        line, at = raw.strip(), m.start() - start - lead
+        if len(line) > 80:  # the words nearest the date
+            line = "…" + line[max(0, at - 35) : at + len(m.group()) + 35].strip() + "…"
+        out.append({"printed": printed, "iso": d.isoformat(), "context": line})
+        if len(out) == MAX_DATES:
+            break
+    return out

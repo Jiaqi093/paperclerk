@@ -100,6 +100,13 @@ export type DocumentDetail = {
   answer: Answer | null;
   in_review: boolean;
   failure: string | null; // the last failed read, when there's no answer
+  dates: DateFound[]; // dates written in the document, to pick from when filling one in
+};
+
+export type DateFound = {
+  printed: string; // as written ("12/01/26")
+  iso: string; // what it means ("2026-01-12")
+  context: string; // the line it's on ("Booked on 12/01/26")
 };
 
 export type VerifyIn = Fields & { based_on: number | null; force: boolean };
