@@ -65,6 +65,7 @@ class JobOut(BaseModel):
     done: int  # files (scan) or documents (read) dealt with
     total: int | None  # None: not known yet (a scan)
     current: str | None  # the file being worked on
+    current_since: str | None  # since when (a read waiting long on the model shows it)
     cost_usd: float | None
     result: dict[str, Any] | None  # ScanResult / ExtractRunResult, when finished
     error: str | None

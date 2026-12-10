@@ -6,6 +6,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+
 import {
   ACTIVE,
   api,
@@ -25,6 +26,28 @@ function verb(job: Job): string {
 
 function money(usd: number | null | undefined): string {
   return `$${(usd ?? 0).toFixed(usd != null && usd < 0.1 ? 4 : 2)}`;
+}
+
+const SHOW_WAIT_S = 5; // a read usually takes a few seconds: say so only past this
+const SLOW_S = 30;
+
+// How long a read has been on its file: a model call can take a minute when the API is slow,
+// and a bar that doesn't move looks stuck. Ticks every second on its own.
+function Waiting({ since }: { since: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const started = Date.parse(since);
+  if (Number.isNaN(started)) return null;
+  const s = Math.max(0, Math.round((now - started) / 1000));
+  if (s < SHOW_WAIT_S) return null;
+  return (
+    <span className={s >= SLOW_S ? "text-amber-700" : "text-zinc-500"}>
+      waiting for Claude {s} s{s >= SLOW_S ? " (Claude is slow right now; it carries on)" : ""}
+    </span>
+  );
 }
 
 function Running({ job, onStop }: { job: Job; onStop: (job: Job) => void }) {
@@ -63,6 +86,7 @@ function Running({ job, onStop }: { job: Job; onStop: (job: Job) => void }) {
               {job.current.split("/").pop()}
             </span>
           )}
+          {read && job.current_since && <Waiting key={job.current_since} since={job.current_since} />}
           {read && <span className="text-zinc-500">{money(job.cost_usd)} so far</span>}
         </>
       )}

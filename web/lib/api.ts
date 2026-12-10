@@ -133,6 +133,7 @@ export type Job = {
   done: number; // files (scan) or documents (read) dealt with
   total: number | null; // null: not known yet (a scan)
   current: string | null; // the file being worked on
+  current_since: string | null; // since when (ISO time)
   cost_usd: number | null;
   result: Record<string, unknown> | null;
   error: string | null;

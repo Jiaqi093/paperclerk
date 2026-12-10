@@ -416,3 +416,19 @@ def test_api_reads_the_documents_named_in_the_estimate(api, folder):
         "approved_usd": est["usd"], "confirmed": True,
     })  # fmt: skip
     assert read.json()["params"]["doc_ids"] == picked
+
+
+def test_progress_says_since_when_the_job_is_on_its_current_file(folder):
+    clerk = _clerk(folder, Model())
+    runner = JobRunner(clerk)
+    job = runner.submit("extract", _read(clerk))
+    clerk.conn.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (job["id"],))
+    runner._progress(job["id"], 0, 3, "bill0.txt", 0.0)
+    since = runner.get(job["id"])["current_since"]
+    clerk.conn.execute("UPDATE jobs SET current_since = 'earlier' WHERE id = ?", (job["id"],))
+    runner._progress(job["id"], 0, 3, "bill0.txt", 0.0)  # same file: the clock keeps running
+    assert since and runner.get(job["id"])["current_since"] == "earlier"
+    runner._progress(job["id"], 1, 3, "bill1.txt", 0.01)  # the next file: from now
+    assert runner.get(job["id"])["current_since"] != "earlier"
+    runner._finish(job["id"], "done", {"cost_usd": 0.03}, None)
+    assert runner.get(job["id"])["current_since"] is None
