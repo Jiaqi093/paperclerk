@@ -359,6 +359,7 @@ def test_api_scan_then_read_with_the_cost_confirmed(api):
     est = client.get("/api/extract/estimate").json()
     assert est["count"] == 3 and est["needs_confirm"]  # confirm_above_usd is 0 here
     shown = {"kind": "extract", "count": 2, "approved_usd": est["usd"]}
+    assert len(est["doc_ids"]) == 3
     assert client.post("/api/jobs", json={"kind": "extract"}).status_code == 422
     unconfirmed = client.post("/api/jobs", json=shown)
     assert unconfirmed.status_code == 409 and "confirm" in unconfirmed.json()["detail"]
@@ -402,3 +403,16 @@ def test_an_interrupted_cli_read_doesnt_block_the_next(folder):
     clerk.conn.commit()
     job = JobRunner(clerk, recover=False).run_inline("extract", _read(clerk, 1))
     assert job["status"] == "done"
+
+
+def test_api_reads_the_documents_named_in_the_estimate(api, folder):
+    client, runner = api
+    client.post("/api/jobs", json={"kind": "scan"})
+    runner.run_next()
+    est = client.get("/api/extract/estimate").json()
+    picked = est["doc_ids"][1:]  # e.g. the oldest was read or removed meanwhile
+    read = client.post("/api/jobs", json={
+        "kind": "extract", "count": len(picked), "doc_ids": picked,
+        "approved_usd": est["usd"], "confirmed": True,
+    })  # fmt: skip
+    assert read.json()["params"]["doc_ids"] == picked

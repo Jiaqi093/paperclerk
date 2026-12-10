@@ -185,8 +185,14 @@ first real numbers.
       model. Re-check when the set gains bait, subscriptions and contracts (from Gmail, F3).
 - [x] Prompt caching for the fixed system prompt _(new)_ (`cache_control` on the system
       prompt; the call log shows cached input tokens, to confirm on the first real run)
-- [ ] Background jobs _(new)_: scan and extraction run off the request thread; the API returns a
-      job id, the UI shows progress; rate limits and retries handled
+- [x] Background jobs _(new)_ (`core/jobs.py`): scans and reads run on one worker thread in the
+      API process, one at a time, kept in a `jobs` table (unfinished ones show as interrupted
+      after a restart). The page shows progress and cost, and a read can be stopped after the
+      document it's on. A read never starts on its own: the page shows how many documents wait
+      and about what they cost, and reads exactly those, at no more than that (twice the
+      estimate at most; one read at a time, `paperclerk extract` included). A busy API (429,
+      529) is waited out on the same model, not counted as a failed read or sent to a dearer
+      one.
 - [ ] Batch API for the first bulk import _(new, optional)_
 
 **Done when:** F6 reports F2 accuracy; the README shows cost per document before and after

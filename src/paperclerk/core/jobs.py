@@ -236,6 +236,7 @@ class JobRunner:
                 self._progress(job_id, files, None, path, None)
 
         r = self.clerk.scan(progress=progress)
+        self._progress(job_id, files, None, None, None)  # the last count, not the last written
         out = asdict(r)
         out["files"] = files
         with self.clerk._db_lock:

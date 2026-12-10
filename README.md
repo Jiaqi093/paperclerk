@@ -35,7 +35,7 @@ Design decisions and trade-offs live in [docs/architecture.md](docs/architecture
 | # | Feature | Status |
 |---|---|---|
 | F1 | Local file ingest & incremental indexing | ✅ PDF, DOCX, images, text; per-page text; scans flagged for vision |
-| F2 | Classification & structured extraction with confidence + review queue | 🟡 extraction with quotes, source/evidence check (scans checked against on-device OCR), library or review, review UI, cost log and cache; background jobs next |
+| F2 | Classification & structured extraction with confidence + review queue | ✅ extraction with quotes, source/evidence check (scans checked against on-device OCR), library or review, review UI, background scans and reads with progress and a cost check, cost log and cache |
 | F3 | Gmail (read-only) sync, cross-source dedupe | ⚪ |
 | F4 | Organize agent: plan → preview → approve → execute, with undo | ⚪ |
 | F5 | Bills dashboard + Q&A with citations | ⚪ |
@@ -103,7 +103,7 @@ uv run paperclerk serve               # http://127.0.0.1:8000/docs
 cd web
 cp .env.example .env.local
 npm install
-npm run dev                           # http://localhost:3000 (review queue: /review)
+npm run dev                           # http://localhost:3000: scan, read (shows the cost first), review at /review
 ```
 
 Tests: `uv run pytest`

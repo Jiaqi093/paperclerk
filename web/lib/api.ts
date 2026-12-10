@@ -25,6 +25,8 @@ export type ScanOut = {
   failed: string[];
   cloud_only: string[];
   reasons: Record<string, string>;
+  files?: number; // files looked at (a scan job's result)
+  to_read?: number; // documents waiting to be read afterwards
 };
 
 export const DOC_TYPES = [
@@ -103,6 +105,26 @@ export type DocumentDetail = {
 export type VerifyIn = Fields & { based_on: number | null; force: boolean };
 export type VerifyOut = { saved: boolean; extraction_id: number | null; warnings: string[] };
 
+export type Estimate = {
+  count: number; // documents waiting to be read
+  doc_ids: number[]; // which: the read names them, so exactly these are read
+  usd: number; // about what reading them costs
+  confirm_above_usd: number;
+  needs_confirm: boolean; // above confirm_above_usd: ask "are you sure?" first
+};
+
+// What a finished read reports (ExtractRunResult in core/service.py).
+export type ReadResult = {
+  read: number;
+  accepted: number; // went into the library
+  review: number; // wait for a person
+  failed: number;
+  skipped: string[];
+  reused: number;
+  cost_usd: number;
+  stopped: string | null; // why it stopped early (budget, busy API, stopped by you)
+};
+
 export type Job = {
   id: number;
   kind: "scan" | "extract";
@@ -151,25 +173,31 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+function postJson<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 export const api = {
   health: () => request<Health>("/api/health"),
   documents: (limit = 100) => request<DocumentOut[]>(`/api/documents?limit=${limit}`),
-  // A scan runs as a background job: start it, then wait for it to finish.
-  scan: async (): Promise<ScanOut> => {
-    let job = await request<Job>("/api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "scan" }),
-    });
-    while (job.status === "queued" || job.status === "running") {
-      await new Promise((r) => setTimeout(r, 500));
-      job = await request<Job>(`/api/jobs/${job.id}`);
-    }
-    if (job.status !== "done" || !job.result) {
-      throw new ApiError(`scan ${job.status}: ${job.error ?? ""}`, 500, job.error);
-    }
-    return job.result as unknown as ScanOut;
-  },
+  estimate: () => request<Estimate>("/api/extract/estimate"),
+  startScan: () => postJson<Job>("/api/jobs", { kind: "scan" }),
+  // A read of the documents whose estimate was shown: never more of them, nor at a higher cost.
+  startRead: (est: Estimate, confirmed: boolean) =>
+    postJson<Job>("/api/jobs", {
+      kind: "extract",
+      count: est.count,
+      doc_ids: est.doc_ids,
+      approved_usd: est.usd,
+      confirmed,
+    }),
+  jobs: (limit = 10) => request<Job[]>(`/api/jobs?limit=${limit}`),
+  job: (id: number) => request<Job>(`/api/jobs/${id}`),
+  stopJob: (id: number) => postJson<Job>(`/api/jobs/${id}/stop`, {}),
   review: () => request<ReviewItem[]>("/api/review"),
   document: (id: number) => request<DocumentDetail>(`/api/documents/${id}`),
   verify: (id: number, body: VerifyIn) =>
@@ -185,3 +213,13 @@ export const fileUrl = (id: number) => `${BASE}/api/documents/${id}/file`;
 
 // Tells the nav's review count that an answer was saved.
 export const REVIEW_CHANGED = "paperclerk:review-changed";
+// A job was started, or one finished: the job bar polls at once, pages reload what changed.
+export const JOBS_CHANGED = "paperclerk:jobs-changed";
+
+// Say a job was started here: the job bar reports how it ends, even if it's over by the time
+// the bar looks (a scan of unchanged files takes a moment).
+export function jobStarted(job: Job): void {
+  window.dispatchEvent(new CustomEvent(JOBS_CHANGED, { detail: { started: job.id } }));
+}
+
+export const ACTIVE = (job: Job) => job.status === "queued" || job.status === "running";
