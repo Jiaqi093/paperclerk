@@ -113,6 +113,12 @@ class AnswerOut(BaseModel):
     created_at: str
 
 
+class DateFoundOut(BaseModel):
+    printed: str  # as written in the document ("12/01/26")
+    iso: str  # what it means ("2026-01-12")
+    context: str  # the line it's on ("Booked on 12/01/26")
+
+
 class DocumentDetailOut(BaseModel):
     id: int
     file_name: str
@@ -123,6 +129,7 @@ class DocumentDetailOut(BaseModel):
     answer: AnswerOut | None
     in_review: bool
     failure: str | None  # the last failed read, when there's no answer
+    dates: list[DateFoundOut]  # dates written in the document, to pick from
 
 
 class VerifyIn(BaseModel):

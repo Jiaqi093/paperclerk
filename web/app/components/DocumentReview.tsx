@@ -14,6 +14,7 @@ import {
   REVIEW_CHANGED,
   type Answer,
   type DocType,
+  type DateFound,
   type DocumentDetail,
   type Fields,
   type Period,
@@ -216,11 +217,13 @@ function Field({
   quote,
   problems,
   children,
+  after,
 }: {
   label: string;
   quote?: string | null;
   problems?: string[];
   children: ReactNode;
+  after?: ReactNode; // shown under the control, outside its label (buttons can't be in one)
 }) {
   return (
     <div>
@@ -228,6 +231,7 @@ function Field({
         <span className="text-xs font-medium text-zinc-600">{label}</span>
         {children}
       </label>
+      {after}
       {quote && (
         <span className="mt-0.5 block truncate text-xs text-zinc-500" title={quote}>
           Quoted: <span className="font-mono">“{quote}”</span>
@@ -237,6 +241,92 @@ function Field({
         <span key={i} className="mt-0.5 block text-xs text-amber-700">
           ⚠ {p}
         </span>
+      ))}
+    </div>
+  );
+}
+
+function shortDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  // One fixed form ("12 Jan 2026"), whatever the browser's language: no month-day mix-ups.
+  return new Date(y, m - 1, d).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+// A date box. Empty says so ("not given"), not a date-like placeholder the browser draws, which
+// can look like today's date; while typing, the browser's own field shows.
+function DateInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <span className="relative flex items-center gap-1">
+      <input
+        type="date"
+        className={`peer ${input} ${value ? "" : "text-transparent focus:text-inherit"}`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {!value && (
+        <span className="pointer-events-none absolute left-2 text-sm text-zinc-400 italic peer-focus:hidden">
+          not given
+        </span>
+      )}
+    </span>
+  );
+}
+
+// The dates written in the document: one click puts one in the box, so a date is taken from the
+// page, never made up, and a person picked it.
+function DateChoices({
+  label,
+  value,
+  onChange,
+  found,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  found: DateFound[];
+}) {
+  const others = found.filter((d) => d.iso !== value);
+  const what = label.toLowerCase();
+  if (others.length === 0 && !value) return null;
+  return (
+    <div
+      role="group"
+      aria-label={`Dates in the document, for the ${what}`}
+      className="mt-1 flex flex-wrap items-center gap-1 text-xs"
+    >
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          className="mr-1 text-zinc-500 hover:underline"
+          aria-label={`Clear the ${what}`}
+        >
+          Clear
+        </button>
+      )}
+      {others.length > 0 && (
+        <span className="text-zinc-500" aria-hidden>
+          In the document:
+        </span>
+      )}
+      {others.map((d) => (
+        <button
+          key={d.iso}
+          type="button"
+          onClick={() => onChange(d.iso)}
+          title={`“${d.context}”`}
+          aria-label={`Use ${shortDate(d.iso)} as the ${what} (written “${d.printed}”)`}
+          className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 hover:border-blue-500 hover:text-blue-700"
+        >
+          {d.printed}
+          {d.printed !== shortDate(d.iso) && (
+            <span className="text-zinc-400"> · {shortDate(d.iso)}</span>
+          )}
+        </button>
       ))}
     </div>
   );
@@ -472,11 +562,35 @@ export default function DocumentReview({
             />
           </Field>
         </div>
-        <Field label="Issue date" quote={quote("issue_date")} problems={fieldProblems("issue date")}>
-          <input type="date" className={input} value={form.issue_date} onChange={set("issue_date")} />
+        <Field
+          label="Issue date"
+          quote={quote("issue_date")}
+          problems={fieldProblems("issue date")}
+          after={
+            <DateChoices
+              label="Issue date"
+              value={form.issue_date}
+              onChange={(v) => edit({ issue_date: v })}
+              found={doc.dates}
+            />
+          }
+        >
+          <DateInput value={form.issue_date} onChange={(v) => edit({ issue_date: v })} />
         </Field>
-        <Field label="Due date" quote={quote("due_date")} problems={fieldProblems("due date")}>
-          <input type="date" className={input} value={form.due_date} onChange={set("due_date")} />
+        <Field
+          label="Due date"
+          quote={quote("due_date")}
+          problems={fieldProblems("due date")}
+          after={
+            <DateChoices
+              label="Due date"
+              value={form.due_date}
+              onChange={(v) => edit({ due_date: v })}
+              found={doc.dates}
+            />
+          }
+        >
+          <DateInput value={form.due_date} onChange={(v) => edit({ due_date: v })} />
         </Field>
         <div className="grid grid-cols-2 gap-2">
           <Field label="Recurring">

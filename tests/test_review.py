@@ -143,6 +143,9 @@ def test_document_detail_has_pages_answer_quotes_and_reasons(folder):
     assert a["id"] == model_id and a["amount"] == 214.37 and a["is_recurring"] is True
     assert a["evidence"]["amount"] == "Amount due $236.46"
     assert any("confidence" in r for r in a["reasons"])
+    assert d["dates"] == [  # to pick from when filling in a date
+        {"printed": "05 Aug 2026", "iso": "2026-08-05", "context": "New charges due 05 Aug 2026"}
+    ]
     assert clerk.document(999) is None
 
 

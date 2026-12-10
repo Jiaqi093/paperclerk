@@ -407,3 +407,113 @@ def test_letter_tolerance_stays_fast_on_long_scans():
     start = time.perf_counter()
     assert not _quote_in("Salon du Chocolat Sdn Bhd " * 4, text, letters_may_differ=True)
     assert time.perf_counter() - start < 1
+
+
+# --- dates written in a document, offered when a person fills in a date --------------------
+
+
+def test_dates_in_a_document_as_printed_with_their_line():
+    from paperclerk.extract.source_check import dates_in
+
+    text = (
+        "Murrays Coaches\nBooked on 12/01/26\nTravel date: 15 Jan 2026, return Jan 20\n"
+        "Invoice 2026-01-11 due 11/25/2026\nSydney NSW 2000  Ref 1.2.3\n"
+        "5 may apply 31/02/2026 total 12.50\nBooked on 12/01/26"
+    )
+    found = dates_in(text)
+    assert [(d["printed"], d["iso"]) for d in found] == [
+        ("12/01/26", "2026-01-12"),  # day first, as in Australia
+        ("15 Jan 2026", "2026-01-15"),
+        ("Jan 20", "2026-01-20"),  # no year printed: the document's only year
+        ("2026-01-11", "2026-01-11"),
+        ("11/25/2026", "2026-11-25"),  # month first only when it can't be the day
+    ]  # not 31 Feb, "5 may", a postcode, a version or an amount; each date once
+    assert found[0]["context"] == "Booked on 12/01/26"
+
+
+def test_a_date_without_a_year_is_left_out_when_the_document_has_several_years():
+    from paperclerk.extract.source_check import dates_in
+
+    assert [d["iso"] for d in dates_in("25 Nov to 24 Dec 2025\nIssued 3 Jan 2026")] == [
+        "2025-12-24", "2026-01-03",
+    ]  # fmt: skip
+
+
+def test_every_date_offered_passes_the_source_check():
+    from paperclerk.extract.source_check import date_in_text, dates_in
+
+    text = "Paid 05.11.25, next 5/11/2025; due Nov 5th, 2025 and 2025-11-05\n" * 3
+    found = dates_in(text)
+    assert [d["iso"] for d in found] == ["2025-11-05"]
+    assert all(date_in_text(date.fromisoformat(d["iso"]), text) for d in found)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Booked Wed 15 Jan 10:30am, 2026",  # a time, not the year 2010
+        "Paid 5 Jan 12.50 in 2026",  # an amount
+        "Paid 5 Jan, 45 items, 2026",  # a count
+        "Version 1.2.26 v3.12.24 Total 12.01.26 in 2026",  # versions, dotted short dates
+        "invoice no 12/01/2026/5",  # inside a reference
+        "Ref 2026-1-1-5",
+        "Firmware v2.1.2026",
+    ],
+)
+def test_no_date_is_made_of_a_time_an_amount_or_a_reference(text):
+    from paperclerk.extract.source_check import dates_in
+
+    assert dates_in(text) == []
+
+
+def test_two_digit_years_follow_the_document():
+    from paperclerk.extract.source_check import dates_in
+
+    assert dates_in("Invoice date 12/01/98")[0]["iso"] == "1998-01-12"  # not 2098
+    assert dates_in("Booked on 12/01/26")[0]["iso"] == "2026-01-12"
+    assert dates_in("5 Jan 26, receipt for 2026")[0]["iso"] == "2026-01-05"
+
+
+def test_date_context_is_the_words_around_it():
+    from paperclerk.extract.source_check import dates_in
+
+    found = dates_in(" " * 60 + "Due 5 Jan 2026 " + "x" * 100)
+    assert found[0]["context"].startswith("…Due 5 Jan 2026")
+    assert dates_in("") == []
+
+
+def test_dates_on_scanned_pages_are_offered_without_the_ocr_mark():
+    from paperclerk.extract.source_check import dates_in
+    from paperclerk.ingest.ocr import SEPARATOR, check_text
+    from paperclerk.ingest.parsers.base import Page
+
+    pages = [Page(text="", needs_vision=True, ocr_text="TAX INVOICE\nDate: 03/02/2026")]
+    found = dates_in(check_text(pages))
+    assert [(d["iso"], d["context"]) for d in found] == [("2026-02-03", "Date: 03/02/2026")]
+    assert SEPARATOR.strip() not in found[0]["context"]
+
+
+def test_at_most_a_dozen_dates_and_quick_on_long_text():
+    import time
+
+    from paperclerk.extract.source_check import MAX_DATES, dates_in
+
+    many = "\n".join(f"Paid {d} Mar 2026" for d in range(1, 29))
+    assert len(dates_in(many)) == MAX_DATES
+    start = time.monotonic()
+    dates_in("due 30 May x " * 5000 + "2026")  # the same rejected date over and over
+    assert time.monotonic() - start < 1
+
+
+@pytest.mark.parametrize(
+    ("text", "dates"),
+    [
+        ("Period 01/11/2025-30/11/2025", ["2025-11-01", "2025-11-30"]),
+        ("01.11.2025-30.11.2025", ["2025-11-01", "2025-11-30"]),
+        ("From 1 Dec 2025-31 Dec 2025", ["2025-12-01", "2025-12-31"]),
+    ],
+)
+def test_both_dates_of_a_range_joined_by_a_hyphen(text, dates):
+    from paperclerk.extract.source_check import dates_in
+
+    assert [d["iso"] for d in dates_in(text)] == dates
