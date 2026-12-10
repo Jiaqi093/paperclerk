@@ -22,6 +22,11 @@ look. (A first value that wasn't in the document at all being replaced is the po
 second read.)
 
 Every attempt is kept with its cost, so evals see what retries and second reads cost.
+
+A busy API (rate limited, overloaded) is neither the document's fault nor the model's: the read
+stops with RateLimited, which says how long the API asked to wait, and the caller asks again
+later. It doesn't use up a retry or move to a stronger, dearer model. During a second read it
+only means there's no second read: the first answer stands, with its problems.
 """
 
 from __future__ import annotations
@@ -131,6 +136,16 @@ class ExtractionResult:
         return sum(a.latency_ms for a in self.attempts)
 
 
+class RateLimited(Exception):
+    """The API is busy: wait `retry_after` seconds (None: it didn't say), then read the document
+    again. `partial` holds the attempts made before, for the call log (some may have cost)."""
+
+    def __init__(self, partial: ExtractionResult, retry_after: float | None) -> None:
+        super().__init__("the API is busy (rate limited or overloaded)")
+        self.partial = partial
+        self.retry_after = retry_after
+
+
 def stronger(model: str) -> str | None:
     return STRONGER.get(base_model(model))
 
@@ -190,6 +205,7 @@ def extract_input(
     """`text` is the document's parsed text, which the answer is checked against."""
     attempts: list[Attempt] = []
     images = [(img.media_type, img.data) for img in model_input.images]
+    busy_wait: list[float | None] = []  # set when the API said it's busy
 
     def ask(name: str, second_read: bool = False) -> tuple[Extraction | None, str, str | None]:
         """One call. Returns (answer or None, model asked, error kind or None)."""
@@ -205,6 +221,8 @@ def extract_input(
             attempts.append(
                 Attempt(name, e.model, str(e), e.usage, e.latency_ms, e.cost_usd, second_read)
             )
+            if e.kind == "busy":
+                busy_wait.append(e.retry_after)
             return None, name, e.kind
         attempts.append(
             Attempt(
@@ -234,6 +252,8 @@ def extract_input(
             asked = name
             break
         answered = None
+        if error == "busy":  # not this document's fault: wait and read it again later
+            raise RateLimited(result(None, None, [], None), busy_wait[-1])
         if error == "rejected":  # the request itself is wrong: no model will take it
             break
     if kept is None:

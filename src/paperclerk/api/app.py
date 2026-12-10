@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,7 +16,8 @@ from pydantic import BaseModel, Field
 
 from paperclerk import __version__
 from paperclerk.config import Settings, load_settings
-from paperclerk.core import AnswerChanged, NoSuchDocument, PaperClerk, ScanInProgress
+from paperclerk.core import AnswerChanged, NoSuchDocument, PaperClerk
+from paperclerk.core.jobs import CantStop, JobRunner, NoSuchJob, ReadInProgress
 from paperclerk.extract.schemas import DocType, Period
 
 
@@ -34,15 +38,38 @@ class DocumentOut(BaseModel):
     created_at: str
 
 
-class ScanOut(BaseModel):
-    seen: int
-    new: int
-    updated: int
-    removed: int
-    skipped: list[str]
-    failed: list[str]
-    cloud_only: list[str]
-    reasons: dict[str, str]  # failed path -> why
+class EstimateOut(BaseModel):
+    count: int  # documents waiting to be read
+    usd: float  # about what reading them costs
+    confirm_above_usd: float  # llm.confirm_above_usd
+    needs_confirm: bool  # usd is above it: ask "are you sure?" before starting
+
+
+class JobIn(BaseModel):
+    kind: Literal["scan", "extract"]
+    # A read: the estimate the person was shown (how many documents, about what cost), and
+    # whether they confirmed a cost above confirm_above_usd. Exactly those documents are read;
+    # if reading them would now cost more than shown, nothing starts.
+    count: int | None = Field(None, ge=1)
+    approved_usd: float | None = Field(None, ge=0, allow_inf_nan=False)
+    confirmed: bool = False
+
+
+class JobOut(BaseModel):
+    id: int
+    kind: str
+    status: str  # queued, running, done, failed, stopped, interrupted
+    params: dict[str, Any]
+    done: int  # files (scan) or documents (read) dealt with
+    total: int | None  # None: not known yet (a scan)
+    current: str | None  # the file being worked on
+    cost_usd: float | None
+    result: dict[str, Any] | None  # ScanResult / ExtractRunResult, when finished
+    error: str | None
+    stop_requested: bool
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
 
 
 class ReviewItemOut(BaseModel):
@@ -124,11 +151,27 @@ _INLINE = {"application/pdf", "image/png", "image/jpeg", "image/webp", "text/pla
 _HOSTS = ["localhost", "127.0.0.1", "[::1]"]
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="paperclerk", version=__version__)
+def max_spend(estimate_usd: float) -> float:
+    """The most a read may spend: twice its estimate, and at least 10 cents more (retries after
+    a busy API, a second read by a stronger model). The monthly budget still applies."""
+    return round(max(2 * estimate_usd, estimate_usd + 0.10), 4)
+
+
+def create_app(settings: Settings | None = None, *, run_jobs: bool = True) -> FastAPI:
+    """`run_jobs`: start the background worker (tests may run jobs themselves)."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        yield
+        app.state.jobs.close()  # a read stops after the document it's on
+
+    app = FastAPI(title="paperclerk", version=__version__, lifespan=lifespan)
     app.state.clerk = PaperClerk(
         settings or load_settings(os.environ.get("PAPERCLERK_CONFIG", "config.toml"))
     )
+    app.state.jobs = JobRunner(app.state.clerk)
+    if run_jobs:
+        app.state.jobs.start()
     extra_hosts = os.environ.get("PAPERCLERK_ALLOWED_HOSTS", "")
     app.add_middleware(
         TrustedHostMiddleware,
@@ -152,22 +195,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def documents(limit: int = 100, c: PaperClerk = Depends(clerk)) -> list[dict]:
         return c.list_documents(limit=limit)
 
-    @app.post("/api/scan", response_model=ScanOut)
-    def scan(c: PaperClerk = Depends(clerk)) -> ScanOut:
+    def jobs(request: Request) -> JobRunner:
+        return request.app.state.jobs
+
+    @app.get("/api/extract/estimate", response_model=EstimateOut)
+    def extract_estimate(c: PaperClerk = Depends(clerk)) -> EstimateOut:
+        count, usd = c.estimate_pending()
+        limit = c.settings.llm.confirm_above_usd
+        return EstimateOut(count=count, usd=usd, confirm_above_usd=limit, needs_confirm=usd > limit)
+
+    @app.post("/api/jobs", response_model=JobOut, status_code=201)
+    def submit_job(
+        body: JobIn, c: PaperClerk = Depends(clerk), j: JobRunner = Depends(jobs)
+    ) -> dict:
+        if body.kind == "scan":
+            return j.submit("scan")
+        # A read costs money: the documents the person saw the estimate for, at no more than
+        # the cost they saw, and above confirm_above_usd only when they said yes to it.
+        if body.count is None or body.approved_usd is None:
+            raise HTTPException(status_code=422, detail="read from an estimate (count, cost)")
+        doc_ids = c.due_documents(limit=body.count)
+        if not doc_ids:
+            raise HTTPException(status_code=422, detail="nothing to read")
+        count, usd = c.estimate_pending(doc_ids=doc_ids)
+        if usd > body.approved_usd * 1.01 + 1e-6:  # rounding aside, not more than shown
+            raise HTTPException(
+                status_code=409,
+                detail=f"reading these now costs about ${usd:.2f}, more than the "
+                f"${body.approved_usd:.2f} shown: look at the estimate again",
+            )
+        limit = c.settings.llm.confirm_above_usd
+        if usd > limit and not body.confirmed:
+            raise HTTPException(
+                status_code=409,
+                detail=f"about ${usd:.2f} for {count} document(s), above your "
+                f"confirm_above_usd (${limit:.2f}): confirm first",
+            )
+        params = {"doc_ids": doc_ids, "estimate_usd": round(usd, 4), "max_usd": max_spend(usd)}
         try:
-            r = c.scan()
-        except ScanInProgress as e:
+            return j.submit("extract", params)
+        except ReadInProgress as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
-        return ScanOut(
-            seen=r.seen,
-            new=r.new,
-            updated=r.updated,
-            removed=r.removed,
-            skipped=r.skipped,
-            failed=r.failed,
-            cloud_only=r.cloud_only,
-            reasons=r.reasons,
-        )
+
+    @app.get("/api/jobs", response_model=list[JobOut])
+    def list_jobs(limit: int = 20, j: JobRunner = Depends(jobs)) -> list[dict]:
+        return j.recent(limit=max(1, min(limit, 200)))
+
+    @app.get("/api/jobs/{job_id}", response_model=JobOut)
+    def get_job(job_id: int, j: JobRunner = Depends(jobs)) -> dict:
+        try:
+            return j.get(job_id)
+        except NoSuchJob as e:
+            raise HTTPException(status_code=404, detail="no such job") from e
+
+    @app.post("/api/jobs/{job_id}/stop", response_model=JobOut)
+    def stop_job(job_id: int, j: JobRunner = Depends(jobs)) -> dict:
+        try:
+            return j.stop(job_id)
+        except NoSuchJob as e:
+            raise HTTPException(status_code=404, detail="no such job") from e
+        except CantStop as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
 
     @app.get("/api/review", response_model=list[ReviewItemOut])
     def review(c: PaperClerk = Depends(clerk)) -> list[dict]:

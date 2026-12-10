@@ -7,7 +7,8 @@ import hashlib
 import logging
 import sqlite3
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -202,6 +203,11 @@ def _not_in_document(extraction: Any, pages: list[Page]) -> list[str]:
     return warnings
 
 
+STOPPED_BY_YOU = "stopped by you"
+MAX_BUSY_WAITS = 5  # waits in a row for a busy API before a run stops
+MAX_BUSY_WAIT_S = 60.0
+
+
 class BudgetReached(Exception):
     pass
 
@@ -244,9 +250,10 @@ class PaperClerk:
         if client_for is None:
             from paperclerk.llm.anthropic_client import client_for
         self._client_for = client_for
+        self._sleep = time.sleep  # tests pass a fake: waiting for a busy API
 
     # ---- F1: ingest -------------------------------------------------------------------------
-    def scan(self) -> ScanResult:
+    def scan(self, progress: Callable[[ScanResult, str], None] | None = None) -> ScanResult:
         """Bring the index in line with the watched folders.
 
         - Unchanged files (same mtime and size) cost nothing, except when their parser is newer
@@ -261,15 +268,17 @@ class PaperClerk:
         - Content that failed to parse is retried only when the file changes.
         - One unreadable or malformed file never stops the scan. Files and folders that exist
           but can't be read are reported in `failed` and keep their paths (not treated as deleted).
+
+        `progress(result so far, path)` is called after each file (for a background job).
         """
         if not self._scan_lock.acquire(blocking=False):
             raise ScanInProgress("a scan is already running")
         try:
-            return self._scan()
+            return self._scan(progress)
         finally:
             self._scan_lock.release()
 
-    def _scan(self) -> ScanResult:
+    def _scan(self, progress: Callable[[ScanResult, str], None] | None = None) -> ScanResult:
         with no_cloud_downloads():
             result = ScanResult()
             for root in self.settings.watched_folders:
@@ -293,6 +302,8 @@ class PaperClerk:
                             result.failed.append(path)
                             # Replaces a parse reason recorded before the write failed.
                             result.reasons[path] = "database busy; retried next scan"
+                    if progress is not None:
+                        progress(result, str(info.path))
                 for u in unreadable:
                     log.warning("can't read %s", u)
                     result.fail(str(u), "can't read (permission denied or unavailable)")
@@ -463,7 +474,15 @@ class PaperClerk:
             return repo.list_documents(self.conn, limit=limit)
 
     # ---- F2: classify / extract ---------------------------------------------------------------
-    def classify_pending(self, limit: int | None = None) -> ExtractRunResult:
+    def classify_pending(
+        self,
+        limit: int | None = None,
+        *,
+        doc_ids: Sequence[int] | None = None,
+        max_usd: float | None = None,
+        progress: Callable[[ExtractRunResult, int, int, str], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> ExtractRunResult:
         """Read every document that has no current answer (repo.documents_to_extract), check
         each answer, and store it: in the library, or waiting for review with its reasons.
 
@@ -471,15 +490,35 @@ class PaperClerk:
         then waits in the review queue. Model calls run without the database lock, so the API
         stays responsive. Documents already read aren't re-read when the prompt or the model
         changes: that's a separate, deliberate re-read.
+
+        A busy API (rate limited, overloaded) isn't a failed read: the run waits as long as the
+        API asked (or 5 s, doubling, at most a minute) and reads the same document again; after
+        MAX_BUSY_WAITS waits in a row it stops, and the rest are read on the next run.
+
+        `doc_ids`: read only these (those still due): the documents a person was shown the cost
+        of, not ones found since. `max_usd`: stop before the next document once this run has
+        cost this much (retries after a busy API, say, can cost more than the estimate).
+
+        `progress(result so far, documents done, documents in this run, file name)` is called
+        before each document and after the last. `should_stop()` is asked between documents
+        (and while waiting): a document being read is finished first.
         """
         if not self._extract_lock.acquire(blocking=False):
             raise ExtractionInProgress("documents are already being read")
         try:
-            return self._classify_pending(limit)
+            return self._classify_pending(limit, doc_ids, max_usd, progress, should_stop)
         finally:
             self._extract_lock.release()
 
-    def _classify_pending(self, limit: int | None) -> ExtractRunResult:
+    def _classify_pending(
+        self,
+        limit: int | None,
+        doc_ids: Sequence[int] | None,
+        max_usd: float | None,
+        progress: Callable[[ExtractRunResult, int, int, str], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> ExtractRunResult:
+        from paperclerk.extract.classifier import RateLimited
         from paperclerk.llm.pricing import PRICES, base_model
 
         result = ExtractRunResult()
@@ -492,25 +531,92 @@ class PaperClerk:
                 # Its calls would cost an unknown amount, so the budget couldn't be kept.
                 result.stopped = f"no price known for {', '.join(unpriced)}: budget can't be kept"
                 return result
-        with self._db_lock:
-            pending = repo.documents_to_extract(self.conn, limit)
-        for doc_id in pending:
-            try:
-                self._classify_one(doc_id, result)
-            except BudgetReached as e:
-                result.stopped = str(e)
+        pending = self.due_documents(limit, doc_ids)
+        stop = should_stop or (lambda: False)
+        finished = 0  # documents dealt with (read, failed, skipped), for progress
+        for done, doc_id in enumerate(pending):
+            if stop():
+                result.stopped = STOPPED_BY_YOU
                 break
-            except sqlite3.Error:  # storing failed (locked, disk full): next run tries again
-                log.exception("couldn't store the answer for document %s", doc_id)
+            if max_usd is not None and result.cost_usd >= max_usd:
+                result.stopped = (
+                    f"spent ${result.cost_usd:.2f}, the most this run may spend "
+                    f"(${max_usd:.2f}); the rest wait for the next run"
+                )
+                break
+            if progress is not None:
                 with self._db_lock:
-                    if self.conn.in_transaction:
-                        self.conn.rollback()
-                result.skipped.append(f"document {doc_id}: couldn't be stored")
+                    name = self._file_name(doc_id)
+                progress(result, done, len(pending), name)
+            waits = 0
+            while True:
+                try:
+                    self._classify_one(doc_id, result)
+                except RateLimited as e:
+                    waits += 1
+                    if waits > MAX_BUSY_WAITS:
+                        result.stopped = "the API is busy (rate limited); try again later"
+                        break
+                    backoff = 5 * 2 ** (waits - 1)
+                    # No wait given, or 0: the backoff, so a busy spell isn't asked six times
+                    # in a row at once.
+                    wait = e.retry_after if e.retry_after else backoff
+                    if max_usd is not None and result.cost_usd >= max_usd:
+                        result.stopped = (
+                            f"spent ${result.cost_usd:.2f}, the most this run may spend "
+                            f"(${max_usd:.2f}); the rest wait for the next run"
+                        )
+                        break
+                    if self._wait(min(max(wait, 1.0), MAX_BUSY_WAIT_S), stop):
+                        result.stopped = STOPPED_BY_YOU
+                        break
+                    continue
+                except BudgetReached as e:
+                    result.stopped = str(e)
+                except sqlite3.Error:  # storing failed (locked, disk full): next run tries again
+                    log.exception("couldn't store the answer for document %s", doc_id)
+                    with self._db_lock:
+                        if self.conn.in_transaction:
+                            self.conn.rollback()
+                    result.skipped.append(f"document {doc_id}: couldn't be stored")
+                    finished += 1
+                else:
+                    finished += 1
+                break
+            if result.stopped:
+                break
+        if progress is not None:
+            progress(result, finished, len(pending), "")
         return result
 
-    def estimate_pending(self, limit: int | None = None) -> tuple[int, float]:
+    def _wait(self, seconds: float, stop: Callable[[], bool]) -> bool:
+        """Wait `seconds`, a little at a time; True if asked to stop meanwhile."""
+        left = seconds
+        while left > 0:
+            if stop():
+                return True
+            step = min(left, 0.5)
+            self._sleep(step)
+            left -= step
+        return stop()
+
+    def due_documents(
+        self, limit: int | None = None, doc_ids: Sequence[int] | None = None
+    ) -> list[int]:
+        """Documents waiting to be read, oldest first; with `doc_ids`, only those of them."""
+        with self._db_lock:
+            due = repo.documents_to_extract(self.conn, None if doc_ids is not None else limit)
+        if doc_ids is not None:
+            wanted = set(doc_ids)
+            due = [d for d in due if d in wanted][:limit]
+        return due
+
+    def estimate_pending(
+        self, limit: int | None = None, doc_ids: Sequence[int] | None = None
+    ) -> tuple[int, float]:
         """(documents due, about what reading them costs in USD). Reads already made with the
-        same content, prompt and models are reused, so they count as free."""
+        same content, prompt and models are reused, so they count as free. `doc_ids`: only
+        these, of those due."""
         from paperclerk.extract import cache
         from paperclerk.extract.estimate import History, estimate
         from paperclerk.ingest.parsers.base import ParsedDocument
@@ -519,7 +625,7 @@ class PaperClerk:
         to_read: list[ParsedDocument] = []
         with self._db_lock:
             history = History.from_db(self.conn, effort=llm.effort)
-            pending = repo.documents_to_extract(self.conn, limit)
+            pending = self.due_documents(limit, doc_ids)
             for doc_id in pending:
                 row = self.conn.execute(
                     "SELECT sha256, mime_type FROM documents WHERE id = ?", (doc_id,)
@@ -547,7 +653,7 @@ class PaperClerk:
 
     def _classify_one(self, doc_id: int, result: ExtractRunResult) -> None:
         from paperclerk.extract import cache
-        from paperclerk.extract.classifier import extract
+        from paperclerk.extract.classifier import RateLimited, extract
         from paperclerk.extract.estimate import worst_case
         from paperclerk.extract.review import review_reasons
         from paperclerk.ingest.parsers.base import ParsedDocument
@@ -616,6 +722,15 @@ class PaperClerk:
                     client_for=self._client_for,
                     check_with_ocr=ocr.checked_with_ocr(llm.check_scans_with_ocr, pages),
                 )
+            except RateLimited as e:
+                # Not read: no answer or failure stored. Calls made before it may have cost.
+                if any(a.usage is not None for a in e.partial.attempts):
+                    with self._db_lock, self.conn:
+                        repo.insert_llm_calls(
+                            self.conn, doc_id, e.partial, effort=llm.effort, commit=False
+                        )
+                    result.cost_usd += e.partial.cost_usd or 0.0
+                raise
             except Exception as e:  # one document's trouble never stops the run
                 log.exception("extraction failed for document %s", doc_id)
                 error = f"{type(e).__name__}: {e}"[:300]
@@ -632,44 +747,51 @@ class PaperClerk:
                 cache.put(self.conn, key, answer, commit=False)
 
         with self._db_lock:
-            # The model read these pages without the lock held: if a scan changed them since,
-            # the answer was checked against text the document no longer has. Store it as
-            # history (stale), so the document stays due and is read again. The write lock is
-            # taken first, so another process can't change the pages between check and store.
-            if not self.conn.in_transaction:
-                self.conn.execute("BEGIN IMMEDIATE")
-            current = self.conn.execute(
-                "SELECT parse_status FROM documents WHERE id = ?", (doc_id,)
-            ).fetchone()
-            still_same = (
-                current is not None
-                and current["parse_status"] == repo.PARSE_OK
-                and pages_marker(repo.get_pages(self.conn, doc_id), with_ocr=True) == marker
-            )
-            if answer is None or answer.failed:
-                if answer is not None:
-                    error = answer.attempts[-1].error if answer.attempts else "not tried"
-                repo.insert_failure(
-                    self.conn, doc_id,
-                    model=answer.requested_model if answer else llm.model,
-                    prompt_version=answer.prompt_version if answer else "",
-                    error=error or "unknown",
-                    cost_usd=answer.cost_usd if answer else None,
+            try:
+                # The model read these pages without the lock held: if a scan changed them since,
+                # the answer was checked against text the document no longer has. Store it as
+                # history (stale), so the document stays due and is read again. The write lock is
+                # taken first, so another process can't change the pages between check and store.
+                if not self.conn.in_transaction:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                current = self.conn.execute(
+                    "SELECT parse_status FROM documents WHERE id = ?", (doc_id,)
+                ).fetchone()
+                still_same = (
+                    current is not None
+                    and current["parse_status"] == repo.PARSE_OK
+                    and pages_marker(repo.get_pages(self.conn, doc_id), with_ocr=True) == marker
+                )
+                if answer is None or answer.failed:
+                    if answer is not None:
+                        error = answer.attempts[-1].error if answer.attempts else "not tried"
+                    repo.insert_failure(
+                        self.conn, doc_id,
+                        model=answer.requested_model if answer else llm.model,
+                        prompt_version=answer.prompt_version if answer else "",
+                        error=error or "unknown",
+                        cost_usd=answer.cost_usd if answer else None,
+                        stale=not still_same,
+                    )  # fmt: skip
+                    result.failed += 1
+                    return
+                reasons = review_reasons(answer, llm.review_threshold)
+                ex = answer.extraction
+                repo.insert_extraction(
+                    self.conn, doc_id, ex.model_dump(mode="json"),
+                    model=answer.model, prompt_version=answer.prompt_version,
+                    review_reasons=reasons,
+                    evidence_json=ex.evidence.model_dump_json() if ex.evidence else None,
+                    raw_json=ex.model_dump_json(),
+                    cost_usd=answer.cost_usd,
                     stale=not still_same,
                 )  # fmt: skip
-                result.failed += 1
-                return
-            reasons = review_reasons(answer, llm.review_threshold)
-            ex = answer.extraction
-            repo.insert_extraction(
-                self.conn, doc_id, ex.model_dump(mode="json"),
-                model=answer.model, prompt_version=answer.prompt_version,
-                review_reasons=reasons,
-                evidence_json=ex.evidence.model_dump_json() if ex.evidence else None,
-                raw_json=ex.model_dump_json(),
-                cost_usd=answer.cost_usd,
-                stale=not still_same,
-            )  # fmt: skip
+            except BaseException:
+                # Never leave a transaction open once the lock is let go: another thread's
+                # commit would carry this half-written one with it.
+                if self.conn.in_transaction:
+                    self.conn.rollback()
+                raise
         if not still_same:
             result.skipped.append(f"document {doc_id}: changed while it was read; read again")
         elif reasons:

@@ -20,6 +20,15 @@ TIMEOUT_S = 300.0
 SDK_RETRIES = 1
 
 
+def _retry_after(e: Any) -> float | None:
+    """The wait the API asked for (Retry-After, in seconds), if it gave one we can read."""
+    try:
+        value = float(e.response.headers.get("retry-after"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
 class AnthropicClient:
     """Claude via the Anthropic SDK, with structured output (`output_config.format`): the API
     constrains the answer to the schema, and it is validated here. The stop reason is checked
@@ -71,13 +80,18 @@ class AnthropicClient:
             )
         except anthropic.APIStatusError as e:
             # 400, 401, 403, 404, 413, 422: the request itself is wrong; trying again (on this
-            # model or another) won't help. 408, 409, 429, 5xx: worth another try.
-            kind = "rejected" if 400 <= e.status_code < 500 and e.status_code not in (
-                408, 409, 429,
-            ) else "api"  # fmt: skip
+            # model or another) won't help. 429, 529: the API is busy; wait, then ask again.
+            # 408, 409, other 5xx: worth another try.
+            if e.status_code in (429, 529):
+                kind = "busy"
+            elif 400 <= e.status_code < 500 and e.status_code not in (408, 409):
+                kind = "rejected"
+            else:
+                kind = "api"
             raise LLMError(
-                kind, str(e)[:300], model=base_model(self.model), latency_ms=_ms(start)
-            ) from e
+                kind, str(e)[:300], model=base_model(self.model), latency_ms=_ms(start),
+                retry_after=_retry_after(e) if kind == "busy" else None,
+            ) from e  # fmt: skip
         except anthropic.APIError as e:  # network, timeout (after the SDK's own retry)
             raise LLMError(
                 "api", str(e)[:300], model=base_model(self.model), latency_ms=_ms(start)

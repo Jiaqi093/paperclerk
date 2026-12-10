@@ -118,6 +118,30 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
     #     answer stays as it was; based_on is the answer they had in front of them (NULL: they
     #     filled in a document the model gave no answer for).
     ("ALTER TABLE extractions ADD COLUMN based_on INTEGER REFERENCES extractions(id)",),
+    # 11: background jobs (core/jobs.py): a scan or a read run in the API process, one at a
+    #     time, with its progress and result. A job still queued or running when the process
+    #     stopped is marked interrupted at the next start.
+    (
+        """CREATE TABLE jobs (
+            id             INTEGER PRIMARY KEY,
+            kind           TEXT    NOT NULL CHECK (kind IN ('scan', 'extract')),
+            status         TEXT    NOT NULL CHECK (status IN
+                               ('queued', 'running', 'done', 'failed', 'stopped', 'interrupted')),
+            params_json    TEXT    NOT NULL DEFAULT '{}',
+            done           INTEGER NOT NULL DEFAULT 0,   -- files or documents dealt with
+            total          INTEGER,                      -- NULL: not known (a scan)
+            current        TEXT,                         -- the file being worked on
+            cost_usd       REAL,
+            result_json    TEXT,
+            error          TEXT,
+            stop_requested INTEGER NOT NULL DEFAULT 0,
+            pid            INTEGER,                      -- the process running it
+            created_at     TEXT    NOT NULL,
+            started_at     TEXT,
+            finished_at    TEXT
+        )""",
+        "CREATE INDEX idx_jobs_status ON jobs(status, id)",
+    ),
 )
 
 

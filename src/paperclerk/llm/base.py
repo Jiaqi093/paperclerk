@@ -12,7 +12,9 @@ T = TypeVar("T", bound=BaseModel)
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 # rejected: the API refused the request itself (400, 401, 404, ...): retrying won't help.
-ErrorKind = Literal["refusal", "truncated", "invalid", "api", "rejected"]
+# busy: rate limited or overloaded (429, 529). Not the document's fault, nor the model's: wait
+# and ask again, don't count it as a failed read or move to a stronger model.
+ErrorKind = Literal["refusal", "truncated", "invalid", "api", "rejected", "busy"]
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class LLMError(Exception):
         usage: Usage | None = None,
         latency_ms: int = 0,
         cost_usd: float | None = None,
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(f"{kind}: {message}")
         self.kind = kind
@@ -52,6 +55,7 @@ class LLMError(Exception):
         self.usage = usage
         self.latency_ms = latency_ms
         self.cost_usd = cost_usd
+        self.retry_after = retry_after  # seconds the API asked to wait (busy only)
 
 
 class LLMClient(Protocol):

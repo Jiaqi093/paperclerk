@@ -51,17 +51,34 @@ def extract(
     config: Path = ConfigOpt,
 ) -> None:
     """Read new documents with the model (this calls the API and costs money)."""
+    from paperclerk.api.app import max_spend
+    from paperclerk.core.jobs import JobRunner, ReadInProgress
+    from paperclerk.core.service import ExtractRunResult
+
     clerk = _clerk(config)
-    count, usd = clerk.estimate_pending(limit=limit)
-    if count == 0:
+    doc_ids = clerk.due_documents(limit=limit)
+    if not doc_ids:
         typer.echo("nothing to read")
         return
+    count, usd = clerk.estimate_pending(doc_ids=doc_ids)
     typer.echo(f"{count} document(s) to read, about ${usd:.2f}")
     if usd > clerk.settings.llm.confirm_above_usd and not (
         yes or typer.confirm("That's above your confirm_above_usd. Go ahead?")
     ):
         raise typer.Exit(1)
-    r = clerk.classify_pending(limit=limit)
+    # Recorded as a job, so the app (if it's running) shows it and won't read at the same time.
+    try:
+        job = JobRunner(clerk, recover=False).run_inline(
+            "extract", {"doc_ids": doc_ids, "estimate_usd": round(usd, 4),
+                        "max_usd": max_spend(usd)},
+        )  # fmt: skip
+    except ReadInProgress:
+        typer.echo("documents are already being read (the app?); try again later", err=True)
+        raise typer.Exit(1) from None
+    if job["result"] is None:
+        typer.echo(f"failed: {job['error']}", err=True)
+        raise typer.Exit(1)
+    r = ExtractRunResult(**job["result"])
     typer.echo(
         f"read={r.read} (reused={r.reused}) library={r.accepted} review={r.review} "
         f"failed={r.failed} skipped={len(r.skipped)} cost=${r.cost_usd:.4f}"
