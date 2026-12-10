@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import JobBar from "./components/JobBar";
 import ReviewCount from "./components/ReviewCount";
 import "./globals.css";
 
@@ -24,6 +25,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <span className="text-zinc-400">Organize (soon)</span>
           </nav>
         </header>
+        <JobBar />
         <main className="p-6">{children}</main>
       </body>
     </html>

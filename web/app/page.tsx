@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type DocumentOut, type ScanOut } from "@/lib/api";
+import ReadPrompt from "@/app/components/ReadPrompt";
+import { ACTIVE, api, JOBS_CHANGED, jobStarted, type DocumentOut, type ScanOut } from "@/lib/api";
 
 const fileName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
 
@@ -55,13 +56,17 @@ function ScanSummary({ scan }: { scan: ScanOut }) {
 export default function DocumentsPage() {
   const [docs, setDocs] = useState<DocumentOut[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
+  const [scanning, setScanning] = useState(false); // a scan job is queued or running
   const [lastScan, setLastScan] = useState<ScanOut | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setDocs(await api.documents());
+      const [list, jobs] = await Promise.all([api.documents(), api.jobs(10)]);
+      setDocs(list);
+      const scans = jobs.filter((j) => j.kind === "scan");
+      setScanning(scans.some(ACTIVE));
+      const done = scans.find((j) => j.status === "done" && j.result);
+      setLastScan(done ? (done.result as unknown as ScanOut) : null);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -70,6 +75,10 @@ export default function DocumentsPage() {
 
   useEffect(() => {
     void load();
+    // A job started or finished (the job bar says): the list and the last scan may have changed.
+    const reload = () => void load();
+    window.addEventListener(JOBS_CHANGED, reload);
+    return () => window.removeEventListener(JOBS_CHANGED, reload);
   }, [load]);
 
   // While a scan runs the list can still be read: refresh it so documents appear as found.
@@ -83,7 +92,7 @@ export default function DocumentsPage() {
       try {
         setDocs(await api.documents());
       } catch {
-        // The scan request reports problems; keep the list as it was.
+        // A failed refresh keeps the list as it was; the next one tries again.
       } finally {
         polling.current = false;
       }
@@ -93,18 +102,11 @@ export default function DocumentsPage() {
 
   async function scan() {
     setScanning(true);
-    setNotice(null);
     try {
-      setLastScan(await api.scan());
-      await load();
+      jobStarted(await api.startScan()); // runs in the background; the job bar shows it
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        setNotice("A scan is already running (started elsewhere). Try again when it finishes.");
-      } else {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    } finally {
       setScanning(false);
+      setError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -121,8 +123,8 @@ export default function DocumentsPage() {
         </button>
       </div>
 
-      {notice && <p className="mt-2 text-sm text-amber-700">{notice}</p>}
       {lastScan && <ScanSummary scan={lastScan} />}
+      <ReadPrompt />
       {error && (
         <p className="mt-2 text-sm text-red-600">
           Can&apos;t reach the backend ({error}). Is{" "}

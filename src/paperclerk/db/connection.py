@@ -142,6 +142,9 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX idx_jobs_status ON jobs(status, id)",
     ),
+    # 12: when the job started on its current file, so the page can say how long a read has
+    #     been waiting for the model ("waiting for Claude 45 s"), even after a reload.
+    ("ALTER TABLE jobs ADD COLUMN current_since TEXT",),
 )
 
 

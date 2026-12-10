@@ -40,6 +40,7 @@ class DocumentOut(BaseModel):
 
 class EstimateOut(BaseModel):
     count: int  # documents waiting to be read
+    doc_ids: list[int]  # which: a read of them names them, so it reads exactly these
     usd: float  # about what reading them costs
     confirm_above_usd: float  # llm.confirm_above_usd
     needs_confirm: bool  # usd is above it: ask "are you sure?" before starting
@@ -51,6 +52,7 @@ class JobIn(BaseModel):
     # whether they confirmed a cost above confirm_above_usd. Exactly those documents are read;
     # if reading them would now cost more than shown, nothing starts.
     count: int | None = Field(None, ge=1)
+    doc_ids: list[int] | None = Field(None, max_length=100_000)  # from the estimate, if given
     approved_usd: float | None = Field(None, ge=0, allow_inf_nan=False)
     confirmed: bool = False
 
@@ -63,6 +65,7 @@ class JobOut(BaseModel):
     done: int  # files (scan) or documents (read) dealt with
     total: int | None  # None: not known yet (a scan)
     current: str | None  # the file being worked on
+    current_since: str | None  # since when (a read waiting long on the model shows it)
     cost_usd: float | None
     result: dict[str, Any] | None  # ScanResult / ExtractRunResult, when finished
     error: str | None
@@ -200,9 +203,13 @@ def create_app(settings: Settings | None = None, *, run_jobs: bool = True) -> Fa
 
     @app.get("/api/extract/estimate", response_model=EstimateOut)
     def extract_estimate(c: PaperClerk = Depends(clerk)) -> EstimateOut:
-        count, usd = c.estimate_pending()
+        doc_ids = c.due_documents()
+        count, usd = c.estimate_pending(doc_ids=doc_ids)
         limit = c.settings.llm.confirm_above_usd
-        return EstimateOut(count=count, usd=usd, confirm_above_usd=limit, needs_confirm=usd > limit)
+        return EstimateOut(
+            count=count, doc_ids=doc_ids, usd=usd, confirm_above_usd=limit,
+            needs_confirm=usd > limit,
+        )  # fmt: skip
 
     @app.post("/api/jobs", response_model=JobOut, status_code=201)
     def submit_job(
@@ -214,7 +221,8 @@ def create_app(settings: Settings | None = None, *, run_jobs: bool = True) -> Fa
         # the cost they saw, and above confirm_above_usd only when they said yes to it.
         if body.count is None or body.approved_usd is None:
             raise HTTPException(status_code=422, detail="read from an estimate (count, cost)")
-        doc_ids = c.due_documents(limit=body.count)
+        # The documents shown, of those still due; without a list, the oldest `count` due.
+        doc_ids = c.due_documents(limit=body.count, doc_ids=body.doc_ids)
         if not doc_ids:
             raise HTTPException(status_code=422, detail="nothing to read")
         count, usd = c.estimate_pending(doc_ids=doc_ids)

@@ -236,6 +236,7 @@ class JobRunner:
                 self._progress(job_id, files, None, path, None)
 
         r = self.clerk.scan(progress=progress)
+        self._progress(job_id, files, None, None, None)  # the last count, not the last written
         out = asdict(r)
         out["files"] = files
         with self.clerk._db_lock:
@@ -272,10 +273,13 @@ class JobRunner:
         """Progress is for show: a write that fails (database busy) is skipped, never the job."""
         with self.clerk._db_lock:
             try:
+                # current_since moves on only when the job moved on (CASE sees the old row).
                 self.clerk.conn.execute(
-                    "UPDATE jobs SET done = ?, total = COALESCE(?, total), current = ?, "
+                    "UPDATE jobs SET current_since = CASE WHEN done = ? AND current IS ? "
+                    "THEN current_since ELSE ? END, "
+                    "done = ?, total = COALESCE(?, total), current = ?, "
                     "cost_usd = COALESCE(?, cost_usd) WHERE id = ?",
-                    (done, total, current, cost, job_id),
+                    (done, current, _now(), done, total, current, cost, job_id),
                 )
                 self.clerk.conn.commit()
             except sqlite3.Error:
@@ -290,6 +294,7 @@ class JobRunner:
         with self.clerk._db_lock:
             self.clerk.conn.execute(
                 "UPDATE jobs SET status = ?, result_json = ?, error = ?, current = NULL, "
+                "current_since = NULL, "
                 "cost_usd = COALESCE(?, cost_usd), finished_at = ? WHERE id = ?",
                 (status, json.dumps(result) if result is not None else None, error, cost, _now(),
                  job_id),
@@ -320,6 +325,7 @@ def _out(row: Any) -> dict[str, Any]:
         "done": row["done"],
         "total": row["total"],
         "current": row["current"],
+        "current_since": row["current_since"] if row["current"] else None,
         "cost_usd": row["cost_usd"],
         "result": json.loads(row["result_json"]) if row["result_json"] else None,
         "error": row["error"],
